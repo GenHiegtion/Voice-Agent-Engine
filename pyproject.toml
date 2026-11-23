@@ -1,0 +1,46 @@
+[project]
+name = "voiceagent-engine"
+version = "0.1.0"
+description = "Realtime Pipecat module for the bilingual AI English teacher"
+readme = "README.md"
+authors = [
+    { name = "GenHiegtion", email = "hiengt205716@gmail.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.165.0",
+    "httpx>=0.28.1",
+    "pipecat-ai[openai,silero,webrtc]==1.14.*",
+    "pydantic-settings>=2.16.3",
+    "uvicorn[standard]>=0.54.0",
+]
+
+[project.scripts]
+voiceagent-engine = "voiceagent_engine.app:main"
+
+[build-system]
+requires = ["uv_build>=0.12.1,<0.13.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "httpx>=0.28.1",
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "ruff>=0.17.6",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "ASYNC"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+# Do not write .pytest_cache into the project.
+addopts = "-p no:cacheprovider"
+markers = ["integration: runs a full pipeline or real connections; slower than unit tests"]

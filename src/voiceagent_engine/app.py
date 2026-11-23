@@ -1,0 +1,185 @@
+"""FastAPI entrypoint: WebRTC signalling for lesson sessions and a health check."""
+
+import logging
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
+from typing import Any
+
+import httpx
+import uvicorn
+from fastapi import BackgroundTasks, FastAPI, Request
+from fastapi.responses import JSONResponse
+from pipecat.transports.smallwebrtc.connection import SmallWebRTCConnection
+from pipecat.transports.smallwebrtc.request_handler import (
+    IceCandidate,
+    SmallWebRTCPatchRequest,
+    SmallWebRTCRequest,
+    SmallWebRTCRequestHandler,
+)
+from pydantic import BaseModel, ValidationError
+
+from voiceagent_engine.adapters.factory import check_config
+from voiceagent_engine.adapters.http import ModelHttp
+from voiceagent_engine.adapters.warmup import Warmer
+from voiceagent_engine.bot import run_bot
+from voiceagent_engine.config.settings import ConfigError, Settings, get_settings
+from voiceagent_engine.services.llm import create_llm
+
+logger = logging.getLogger(__name__)
+
+SessionRunner = Callable[[SmallWebRTCConnection, Settings, ModelHttp], Awaitable[None]]
+
+
+class CapacityError(Exception):
+    """All session slots are taken."""
+
+
+class SessionLimiter:
+    """Caps concurrent lesson sessions in this process (all run in one event loop)."""
+
+    def __init__(self, max_sessions: int) -> None:
+        """Allow up to ``max_sessions`` concurrent sessions."""
+        self.max_sessions = max_sessions
+        self.active = 0
+
+    @property
+    def full(self) -> bool:
+        """True when no new session can start."""
+        return self.active >= self.max_sessions
+
+    def reserve(self) -> None:
+        """Take a slot as soon as the connection exists, before the session starts."""
+        if self.full:
+            raise CapacityError(f"all {self.max_sessions} session slots are in use")
+        self.active += 1
+
+    async def run(self, session: Awaitable[None]) -> None:
+        """Run a session on a reserved slot and release it when the session ends."""
+        try:
+            await session
+        except Exception:
+            logger.exception("Lesson session crashed")
+        finally:
+            self.active -= 1
+
+
+class OfferRequest(BaseModel):
+    """SDP offer sent by @pipecat-ai/client-js SmallWebRTC transport."""
+
+    sdp: str
+    type: str
+    pc_id: str | None = None
+    restart_pc: bool | None = None
+    request_data: dict[str, Any] | None = None
+
+
+class IceCandidateModel(BaseModel):
+    """One trickled ICE candidate."""
+
+    candidate: str
+    sdp_mid: str
+    sdp_mline_index: int
+
+
+class PatchRequest(BaseModel):
+    """ICE candidates for an existing peer connection."""
+
+    pc_id: str
+    candidates: list[IceCandidateModel]
+
+
+def _error(status: int, code: str, message: str) -> JSONResponse:
+    return JSONResponse(status_code=status, content={"error": {"code": code, "message": message}})
+
+
+def create_app(
+    settings: Settings | None = None,
+    session_runner: SessionRunner = run_bot,
+    http_transport: httpx.AsyncBaseTransport | None = None,
+) -> FastAPI:
+    """Build the FastAPI app (``session_runner`` and ``http_transport`` are for tests)."""
+    settings = settings or get_settings()
+    webrtc = SmallWebRTCRequestHandler()
+    limiter = SessionLimiter(settings.max_sessions)
+    http = ModelHttp.from_settings(settings, transport=http_transport)
+    warmer = Warmer.from_settings(settings, http)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        yield
+        await warmer.aclose()
+        await webrtc.close()
+        await http.aclose()
+
+    app = FastAPI(title="VoiceAgent Engine", lifespan=lifespan)
+    app.state.limiter = limiter
+    app.state.warmer = warmer
+
+    @app.exception_handler(CapacityError)
+    async def on_capacity_error(request: Request, exc: CapacityError) -> JSONResponse:
+        return _error(503, "capacity_exceeded", str(exc))
+
+    @app.get("/health")
+    async def health() -> dict[str, Any]:
+        return {
+            "status": "ok",
+            "active_sessions": limiter.active,
+            "max_sessions": limiter.max_sessions,
+        }
+
+    # The /api/offer contract (body and answer shape) is fixed by the Pipecat client SDK.
+    @app.post("/api/offer")
+    async def offer(body: OfferRequest, background: BackgroundTasks) -> dict[str, str] | None:
+        # TODO(auth): verify the session token signed by the main backend (request_data).
+        if body.pc_id is None:
+            if limiter.full:
+                raise CapacityError(f"all {limiter.max_sessions} session slots are in use")
+            if settings.warmup_on_offer:
+                # Modal / Railway cold starts overlap with WebRTC setup and the greeting.
+                warmer.trigger()
+
+        async def on_connection(connection: SmallWebRTCConnection) -> None:
+            limiter.reserve()
+            background.add_task(limiter.run, session_runner(connection, settings, http))
+
+        request = SmallWebRTCRequest.from_dict(body.model_dump())
+        return await webrtc.handle_web_request(request, on_connection)
+
+    @app.patch("/api/offer")
+    async def ice_candidates(body: PatchRequest) -> dict[str, str]:
+        candidates = [IceCandidate(**c.model_dump()) for c in body.candidates]
+        await webrtc.handle_patch_request(
+            SmallWebRTCPatchRequest(pc_id=body.pc_id, candidates=candidates)
+        )
+        return {"status": "success"}
+
+    return app
+
+
+def describe_validation_error(error: ValidationError) -> str:
+    """Field names and reasons only, never the submitted values."""
+    problems = []
+    for item in error.errors(include_input=False, include_url=False, include_context=False):
+        field = ".".join(str(part) for part in item["loc"])
+        name = f"VA_{field.upper()}" if field else "settings"
+        problems.append(f"{name}: {item['msg']}")
+    return "; ".join(problems)
+
+
+def main() -> None:
+    """Run the HTTP server (``uv run voiceagent-engine``)."""
+    try:
+        settings = get_settings()
+    except ValidationError as e:
+        # Pydantic's default message echoes every input value, secrets included.
+        raise SystemExit(f"Configuration error: {describe_validation_error(e)}") from None
+    logging.basicConfig(
+        level=settings.log_level, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
+    )
+    try:
+        # Fail at startup, not inside every session, when the configuration is incomplete.
+        create_llm(settings)
+        check_config(settings)
+    except ConfigError as e:
+        raise SystemExit(f"Configuration error: {e}") from e
+    uvicorn.run(create_app(settings), host=settings.host, port=settings.port)
