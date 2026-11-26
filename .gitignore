@@ -14,3 +14,9 @@ wheels/
 
 # Documents
 docs/
+
+# Logs
+logs/
+
+# Structure rules
+.claude/
