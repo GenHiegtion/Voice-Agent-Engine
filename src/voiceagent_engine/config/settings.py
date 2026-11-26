@@ -28,7 +28,10 @@ class ModelEndpoint:
     name: str
     url: str
     token: ModalToken | None = None
+    api_key: SecretStr | None = None  # sent as X-API-Key (servers with their own key check)
 
+
+GEMINI_OPENAI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
 
 # Service names, also used as env-var prefixes: VA_<NAME>_URL, VA_<NAME>_MODAL_KEY, ...
 MODAL_SERVICES = ("stt", "pron", "tts")
@@ -47,44 +50,73 @@ class Settings(BaseSettings):
     port: int = 7860
     log_level: str = "INFO"
     max_sessions: int = 4
+    # Origins allowed to call /start and /api/offer from a browser (comma-separated, or *).
+    # The web app runs on another domain (Render), so set it to that origin in production.
+    cors_origins: str = "*"
 
-    # LLM gateway on Railway (OpenAI-compatible). Use the public *.up.railway.app
-    # domain: a sleeping Railway service is not woken by private-network traffic.
-    llm_base_url: str | None = None
+    # Daily (hosted WebRTC): POST /start creates a room, the bot and the browser join it.
+    # Without a key /start answers 503 and only /api/offer (SmallWebRTC) works.
+    daily_api_key: SecretStr | None = None
+    daily_room_exp_hours: float = 1.0
+    # Region of the rooms Daily creates, e.g. ap-southeast-1 (None = Daily picks).
+    daily_room_geo: str | None = None
+    # End a session whose client has not connected after this long (frees the slot).
+    client_join_timeout_s: float = 60.0
+
+    # LLM: Gemini through its OpenAI-compatible endpoint (streaming + tool calling,
+    # which Pipecat Flows needs). VA_LLM_API_KEY is the Gemini API key. Any other
+    # OpenAI-compatible gateway works too (set VA_LLM_BASE_URL and VA_LLM_MODEL).
+    llm_base_url: str | None = GEMINI_OPENAI_BASE_URL
     llm_api_key: SecretStr | None = None
-    llm_model: str = "teacher"
+    # Flash-Lite answers in about a second; full Flash is much slower on a free key.
+    llm_model: str = "gemini-flash-lite-latest"
     llm_request_timeout_s: float = 10.0
     llm_retry_on_timeout: bool = True
 
     # Model servers on Modal: one multilingual model per feature, each a full
     # web-endpoint URL, possibly in a different Modal workspace with its own proxy auth
-    # token (needed when the endpoint uses requires_proxy_auth=True). An empty URL
-    # means "use the fake client".
+    # token (needed when the endpoint uses requires_proxy_auth=True), and/or the
+    # server's own API key (VA_<NAME>_API_KEY, sent as X-API-Key; Audio-Engine checks
+    # one). URLs are base URLs; clients add the path. An empty URL means "use the fake
+    # client". STT and pronunciation are Audio-Engine (POST /stt, /assess); TTS is
+    # Multilingual-Voice-Engine (POST /v1/audio/speech).
     stt_url: str | None = None
     stt_modal_key: SecretStr | None = None
     stt_modal_secret: SecretStr | None = None
+    stt_api_key: SecretStr | None = None
     pron_url: str | None = None
     pron_modal_key: SecretStr | None = None
     pron_modal_secret: SecretStr | None = None
+    pron_api_key: SecretStr | None = None
     tts_url: str | None = None
     tts_modal_key: SecretStr | None = None
     tts_modal_secret: SecretStr | None = None
+    tts_api_key: SecretStr | None = None
     model_connect_timeout_s: float = 5.0
     model_request_timeout_s: float = 15.0
 
-    # Wake Modal containers and the Railway service when a new WebRTC offer arrives,
+    # Wake Modal containers (and a self-hosted LLM gateway) when a new session starts,
     # so cold starts overlap with connection setup and the greeting.
     warmup_on_offer: bool = True
     warmup_timeout_s: float = 90.0
     warmup_min_interval_s: float = 30.0
 
     # Audio
+    # Must equal what the TTS server produces: Multilingual-Voice-Engine (VoxCPM2) is 48000.
     tts_sample_rate: int = 24000
+    # Voice description sent to the TTS server per language (None = its default voice).
+    tts_voice_vi: str | None = None
+    tts_voice_en: str | None = None
     slow_speech_rate: float = 0.75
 
     # Turn taking
     input_mode: InputMode = InputMode.PTT
     ptt_tail_s: float = 0.25
+    # VAD mode: silence that ends a speech segment (each segment is one STT call).
+    vad_stop_secs: float = 0.8
+    # Listen-only sessions (web chatbot mic) stream to Audio-Engine's WS /stt/stream for
+    # live partials; false = one POST /stt per VAD segment. Lessons always use segments.
+    stt_stream: bool = True
     mic_unlock_debounce_s: float = 0.3
     user_turn_stop_timeout_s: float = 8.0
 
@@ -112,15 +144,25 @@ class Settings(BaseSettings):
         key = getattr(self, f"{name}_modal_key")
         secret = getattr(self, f"{name}_modal_secret")
         token = ModalToken(key, secret) if key is not None and secret is not None else None
-        return ModelEndpoint(name=name, url=url, token=token)
+        api_key = getattr(self, f"{name}_api_key")
+        return ModelEndpoint(name=name, url=url.rstrip("/"), token=token, api_key=api_key)
 
     def model_endpoints(self) -> list[ModelEndpoint]:
         """All configured Modal endpoints."""
         return [ep for name in MODAL_SERVICES if (ep := self.model_endpoint(name))]
 
     def llm_endpoint(self) -> ModelEndpoint | None:
-        """The Railway LLM gateway as an endpoint (used for wake-ups), if configured."""
-        return ModelEndpoint(name="llm", url=self.llm_base_url) if self.llm_base_url else None
+        """A self-hosted LLM gateway as an endpoint (used for wake-ups), if configured.
+
+        None for Google's API: it never sleeps, and an unauthenticated GET only errors.
+        """
+        if not self.llm_base_url or "googleapis.com" in self.llm_base_url:
+            return None
+        return ModelEndpoint(name="llm", url=self.llm_base_url)
+
+    def cors_origin_list(self) -> list[str]:
+        """``cors_origins`` as a list (``["*"]`` allows any origin)."""
+        return [o.strip().rstrip("/") for o in self.cors_origins.split(",") if o.strip()]
 
 
 @lru_cache

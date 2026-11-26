@@ -1,4 +1,4 @@
-"""Wake scaled-to-zero services (Modal model servers, Railway LLM) ahead of a session."""
+"""Wake scaled-to-zero services (Modal model servers, a self-hosted LLM) ahead of a session."""
 
 import asyncio
 import logging

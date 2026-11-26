@@ -22,6 +22,7 @@ logger = logging.getLogger(__name__)
 
 MODAL_KEY_HEADER = "Modal-Key"
 MODAL_SECRET_HEADER = "Modal-Secret"
+API_KEY_HEADER = "X-API-Key"
 # Gateway errors Modal (or a proxy) returns while a container is starting or busy.
 RETRYABLE_STATUSES = frozenset({502, 503, 504})
 DEFAULT_MAX_RETRIES = 1
@@ -29,13 +30,14 @@ RETRY_BACKOFF_S = 0.5
 
 
 def auth_headers(endpoint: ModelEndpoint) -> dict[str, str]:
-    """Modal proxy auth headers for the endpoint's workspace (empty if public)."""
-    if endpoint.token is None:
-        return {}
-    return {
-        MODAL_KEY_HEADER: endpoint.token.key.get_secret_value(),
-        MODAL_SECRET_HEADER: endpoint.token.secret.get_secret_value(),
-    }
+    """Modal proxy auth and/or the server's API key for the endpoint (empty if public)."""
+    headers: dict[str, str] = {}
+    if endpoint.token is not None:
+        headers[MODAL_KEY_HEADER] = endpoint.token.key.get_secret_value()
+        headers[MODAL_SECRET_HEADER] = endpoint.token.secret.get_secret_value()
+    if endpoint.api_key is not None:
+        headers[API_KEY_HEADER] = endpoint.api_key.get_secret_value()
+    return headers
 
 
 class ModelHttp:

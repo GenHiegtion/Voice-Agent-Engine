@@ -6,9 +6,18 @@ from dataclasses import dataclass
 from voiceagent_engine.adapters.base import PronClient, SttClient, TtsClient
 from voiceagent_engine.adapters.fakes import FakePronClient, FakeSttClient, FakeTtsClient
 from voiceagent_engine.adapters.http import ModelHttp
+from voiceagent_engine.adapters.model_clients import (
+    AudioEnginePronClient,
+    AudioEngineSttClient,
+    VoiceEngineTtsClient,
+)
 from voiceagent_engine.config.settings import ConfigError, Settings
+from voiceagent_engine.core.models import Lang
 
 logger = logging.getLogger(__name__)
+
+# Sample rate Multilingual-Voice-Engine (VoxCPM2) produces; it does not resample.
+VOICE_ENGINE_SAMPLE_RATE = 48000
 
 
 @dataclass(frozen=True)
@@ -21,31 +30,35 @@ class ModelClients:
 
 
 def check_config(settings: Settings) -> None:
-    """Raise ConfigError for a configured service whose real client does not exist yet.
+    """Raise ConfigError for a configuration that would fail inside every session.
 
-    Called at startup so a bad configuration fails once, not inside every session.
-    Remove a service from this check when its real client is plugged into build_clients.
+    Called at startup so a bad configuration fails once.
     """
-    configured = [ep.name for ep in settings.model_endpoints()]
-    if configured:
-        names = ", ".join(f"VA_{name.upper()}_URL" for name in configured)
+    if settings.tts_url and settings.tts_sample_rate != VOICE_ENGINE_SAMPLE_RATE:
         raise ConfigError(
-            f"{names} set but the real client is not implemented yet; unset it to use the fake"
+            f"VA_TTS_URL is set but VA_TTS_SAMPLE_RATE={settings.tts_sample_rate}; "
+            f"the TTS server streams {VOICE_ENGINE_SAMPLE_RATE} Hz, set it to that"
         )
 
 
 def build_clients(settings: Settings, http: ModelHttp) -> ModelClients:
-    """Fake client for every service without a URL; real (Modal) client otherwise.
-
-    Real clients take ``http`` and their ``ModelEndpoint`` (URL + that workspace's
-    proxy token) and only map requests and responses, e.g.
-    ``ModalSttClient(http, endpoint) if (endpoint := settings.model_endpoint("stt")) else ...``
-    """
+    """Fake client for every service without a URL; real client otherwise."""
     check_config(settings)
+    stt_ep = settings.model_endpoint("stt")
+    pron_ep = settings.model_endpoint("pron")
+    tts_ep = settings.model_endpoint("tts")
     clients = ModelClients(
-        stt=FakeSttClient(),
-        pron=FakePronClient(),
-        tts=FakeTtsClient(sample_rate=settings.tts_sample_rate),
+        stt=AudioEngineSttClient(http, stt_ep) if stt_ep else FakeSttClient(),
+        pron=AudioEnginePronClient(http, pron_ep) if pron_ep else FakePronClient(),
+        tts=(
+            VoiceEngineTtsClient(
+                http,
+                tts_ep,
+                voices={Lang.VI: settings.tts_voice_vi, Lang.EN: settings.tts_voice_en},
+            )
+            if tts_ep
+            else FakeTtsClient(sample_rate=settings.tts_sample_rate)
+        ),
     )
     fakes = [
         name

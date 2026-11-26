@@ -1,6 +1,7 @@
-"""FastAPI entrypoint: WebRTC signalling for lesson sessions and a health check."""
+"""FastAPI entrypoint: start lesson sessions (Daily or SmallWebRTC) and a health check."""
 
 import logging
+import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import Any
@@ -8,7 +9,9 @@ from typing import Any
 import httpx
 import uvicorn
 from fastapi import BackgroundTasks, FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from pipecat.transports.base_transport import BaseTransport
 from pipecat.transports.smallwebrtc.connection import SmallWebRTCConnection
 from pipecat.transports.smallwebrtc.request_handler import (
     IceCandidate,
@@ -18,16 +21,22 @@ from pipecat.transports.smallwebrtc.request_handler import (
 )
 from pydantic import BaseModel, ValidationError
 
+from voiceagent_engine.adapters.base import AdapterError
+from voiceagent_engine.adapters.daily_rooms import RoomFactory, daily_room_factory
 from voiceagent_engine.adapters.factory import check_config
 from voiceagent_engine.adapters.http import ModelHttp
 from voiceagent_engine.adapters.warmup import Warmer
-from voiceagent_engine.bot import run_bot
+from voiceagent_engine.bot import daily_transport, run_bot, run_listen_bot, smallwebrtc_transport
 from voiceagent_engine.config.settings import ConfigError, Settings, get_settings
+from voiceagent_engine.core.models import Lang
+from voiceagent_engine.services.listen_stt import parse_language
 from voiceagent_engine.services.llm import create_llm
 
 logger = logging.getLogger(__name__)
 
-SessionRunner = Callable[[SmallWebRTCConnection, Settings, ModelHttp], Awaitable[None]]
+SessionRunner = Callable[[BaseTransport, Settings, ModelHttp], Awaitable[None]]
+# Listen-only session (web chatbot mic, request mode "stt"): also gets the STT language.
+ListenRunner = Callable[[BaseTransport, Settings, ModelHttp, Lang | None], Awaitable[None]]
 
 
 class CapacityError(Exception):
@@ -73,6 +82,14 @@ class OfferRequest(BaseModel):
     request_data: dict[str, Any] | None = None
 
 
+class StartRequest(BaseModel):
+    """Body of POST /start, as sent by @pipecat-ai/client-js ``startBotAndConnect``."""
+
+    transport: str | None = None
+    createDailyRoom: bool = True  # camelCase: field name fixed by the client SDK
+    body: dict[str, Any] = {}
+
+
 class IceCandidateModel(BaseModel):
     """One trickled ICE candidate."""
 
@@ -96,9 +113,20 @@ def create_app(
     settings: Settings | None = None,
     session_runner: SessionRunner = run_bot,
     http_transport: httpx.AsyncBaseTransport | None = None,
+    room_factory: RoomFactory | None = None,
+    listen_runner: ListenRunner = run_listen_bot,
 ) -> FastAPI:
-    """Build the FastAPI app (``session_runner`` and ``http_transport`` are for tests)."""
+    """Build the FastAPI app (the last three arguments are for tests)."""
     settings = settings or get_settings()
+    create_room = room_factory or daily_room_factory(settings)
+
+    def make_session(transport: BaseTransport, data: dict[str, Any] | None) -> Awaitable[None]:
+        """A lesson, or a listen-only session when the client asks for mode "stt"."""
+        data = data or {}
+        if data.get("mode") == "stt":
+            return listen_runner(transport, settings, http, parse_language(data.get("language")))
+        return session_runner(transport, settings, http)
+
     webrtc = SmallWebRTCRequestHandler()
     limiter = SessionLimiter(settings.max_sessions)
     http = ModelHttp.from_settings(settings, transport=http_transport)
@@ -113,6 +141,14 @@ def create_app(
 
     app = FastAPI(title="VoiceAgent Engine", lifespan=lifespan)
     app.state.limiter = limiter
+    origins = settings.cors_origin_list()
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=origins,
+        allow_credentials="*" not in origins,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
     app.state.warmer = warmer
 
     @app.exception_handler(CapacityError)
@@ -127,6 +163,37 @@ def create_app(
             "max_sessions": limiter.max_sessions,
         }
 
+    # The /start contract (body and answer shape) is fixed by the Pipecat client SDK:
+    # the browser gets {dailyRoom, dailyToken, sessionId} and joins the room itself.
+    @app.post("/start", response_model=None)
+    async def start(
+        body: StartRequest, background: BackgroundTasks
+    ) -> dict[str, str] | JSONResponse:
+        # TODO(auth): verify the session token signed by the main backend (body.body).
+        # TODO(backend): load the lesson from body.body (level, scenario, ui_lang, pace).
+        transport = body.transport or ("daily" if body.createDailyRoom else None)
+        if transport != "daily":
+            return _error(400, "unsupported_transport", "only the daily transport is served here")
+        if create_room is None:
+            return _error(503, "daily_not_configured", "VA_DAILY_API_KEY is not set")
+        if limiter.full:
+            raise CapacityError(f"all {limiter.max_sessions} session slots are in use")
+        if settings.warmup_on_offer:
+            warmer.trigger()
+        try:
+            room = await create_room()
+        except AdapterError as e:
+            logger.error("%s", e)
+            return _error(502, "daily_unavailable", "could not create a Daily room")
+        limiter.reserve()
+        session_id = str(uuid.uuid4())
+        logger.info(
+            "Session %s starting in a Daily room (fields: %s)", session_id, sorted(body.body)
+        )
+        session = make_session(daily_transport(room.url, room.token, settings), body.body)
+        background.add_task(limiter.run, session)
+        return {"dailyRoom": room.url, "dailyToken": room.token, "sessionId": session_id}
+
     # The /api/offer contract (body and answer shape) is fixed by the Pipecat client SDK.
     @app.post("/api/offer")
     async def offer(body: OfferRequest, background: BackgroundTasks) -> dict[str, str] | None:
@@ -135,12 +202,13 @@ def create_app(
             if limiter.full:
                 raise CapacityError(f"all {limiter.max_sessions} session slots are in use")
             if settings.warmup_on_offer:
-                # Modal / Railway cold starts overlap with WebRTC setup and the greeting.
+                # Modal cold starts overlap with WebRTC setup and the greeting.
                 warmer.trigger()
 
         async def on_connection(connection: SmallWebRTCConnection) -> None:
             limiter.reserve()
-            background.add_task(limiter.run, session_runner(connection, settings, http))
+            transport = smallwebrtc_transport(connection, settings)
+            background.add_task(limiter.run, make_session(transport, body.request_data))
 
         request = SmallWebRTCRequest.from_dict(body.model_dump())
         return await webrtc.handle_web_request(request, on_connection)
