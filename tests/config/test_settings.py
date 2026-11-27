@@ -56,3 +56,10 @@ def test_empty_env_values_count_as_unset(monkeypatch: pytest.MonkeyPatch) -> Non
     config = Settings(_env_file=None)
     assert config.stt_modal_key is None and config.stt_modal_secret is None
     assert config.model_endpoints() == []
+
+
+def test_llm_defaults_to_gemini_and_is_not_woken() -> None:
+    config = Settings(_env_file=None)
+    assert config.llm_base_url == "https://generativelanguage.googleapis.com/v1beta/openai/"
+    assert config.llm_model == "gemini-flash-lite-latest"
+    assert config.llm_endpoint() is None

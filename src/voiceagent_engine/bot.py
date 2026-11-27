@@ -4,6 +4,7 @@ import asyncio
 import logging
 
 from pipecat.audio.vad.silero import SileroVADAnalyzer
+from pipecat.audio.vad.vad_analyzer import VADParams
 from pipecat.flows import FlowManager
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineParams, PipelineWorker
@@ -12,7 +13,10 @@ from pipecat.processors.aggregators.llm_response_universal import (
     LLMContextAggregatorPair,
     LLMUserAggregatorParams,
 )
-from pipecat.transports.base_transport import TransportParams
+from pipecat.processors.audio.vad_processor import VADProcessor
+from pipecat.processors.frame_processor import FrameProcessor
+from pipecat.transports.base_transport import BaseTransport, TransportParams
+from pipecat.transports.daily.transport import DailyParams, DailyTransport
 from pipecat.transports.smallwebrtc.connection import SmallWebRTCConnection
 from pipecat.transports.smallwebrtc.transport import SmallWebRTCTransport
 from pipecat.turns.user_turn_strategies import ExternalUserTurnStrategies
@@ -30,7 +34,9 @@ from voiceagent_engine.rtvi.messages import server_message
 from voiceagent_engine.services.audio_cache import AudioCache
 from voiceagent_engine.services.bilingual_tts import BilingualTTSService
 from voiceagent_engine.services.lesson_stt import LessonSTTService
+from voiceagent_engine.services.listen_stt import ListenSTTService
 from voiceagent_engine.services.llm import create_llm
+from voiceagent_engine.services.streaming_stt import AudioEngineStreamingSTTService
 from voiceagent_engine.session.demo_lesson import demo_lesson
 from voiceagent_engine.session.lesson import Lesson
 from voiceagent_engine.session.turn_context import InputMode, TurnContext
@@ -46,18 +52,48 @@ def build_user_params(settings: Settings) -> LLMUserAggregatorParams:
             user_turn_stop_timeout=settings.user_turn_stop_timeout_s,
         )
     return LLMUserAggregatorParams(
-        vad_analyzer=SileroVADAnalyzer(),
+        # Each VAD segment is one STT call: a longer stop keeps a sentence in one piece.
+        vad_analyzer=SileroVADAnalyzer(params=VADParams(stop_secs=settings.vad_stop_secs)),
         user_turn_stop_timeout=settings.user_turn_stop_timeout_s,
     )
 
 
+BOT_NAME = "Teacher"
+
+
+def smallwebrtc_transport(connection: SmallWebRTCConnection, settings: Settings) -> BaseTransport:
+    """Peer-to-peer WebRTC with the browser (local development; needs UDP)."""
+    return SmallWebRTCTransport(
+        webrtc_connection=connection,
+        params=TransportParams(
+            audio_in_enabled=True,
+            audio_out_enabled=True,
+            audio_out_sample_rate=settings.tts_sample_rate,
+        ),
+    )
+
+
+def daily_transport(room_url: str, token: str, settings: Settings) -> BaseTransport:
+    """Join a Daily room as the bot; the browser joins the same room."""
+    return DailyTransport(
+        room_url,
+        token,
+        BOT_NAME,
+        params=DailyParams(
+            audio_in_enabled=True,
+            audio_out_enabled=True,
+            audio_out_sample_rate=settings.tts_sample_rate,
+        ),
+    )
+
+
 async def run_bot(
-    connection: SmallWebRTCConnection,
+    transport: BaseTransport,
     settings: Settings,
     http: ModelHttp,
     lesson: Lesson | None = None,
 ) -> None:
-    """Run one lesson session until the client disconnects or the lesson ends."""
+    """Run one lesson session until the client disconnects, never joins, or the lesson ends."""
     lesson = lesson or demo_lesson()  # TODO(backend): load LessonSession from the main backend
     turn = TurnContext(input_mode=settings.input_mode)
     clients = build_clients(settings, http)
@@ -73,14 +109,6 @@ async def run_bot(
         )
     )
 
-    transport = SmallWebRTCTransport(
-        webrtc_connection=connection,
-        params=TransportParams(
-            audio_in_enabled=True,
-            audio_out_enabled=True,
-            audio_out_sample_rate=settings.tts_sample_rate,
-        ),
-    )
     mic_gate = MicGate(
         turn=turn,
         ptt_tail_s=settings.ptt_tail_s,
@@ -133,6 +161,7 @@ async def run_bot(
     @transport.event_handler("on_client_connected")
     async def on_client_connected(transport: object, client: object) -> None:
         logger.info("Client connected, starting lesson %s", lesson.lesson_id)
+        joined.set()
         await flow_manager.initialize(flow.initial_node())
         await worker.queue_frame(server_message(flow.lesson_state_event()))
 
@@ -141,8 +170,71 @@ async def run_bot(
         logger.info("Client disconnected, parser stats: %s", lang_parser.stats)
         await worker.cancel()
 
+    joined = asyncio.Event()
+
+    async def end_if_nobody_joins() -> None:
+        # A Daily room exists before the learner joins it; free the slot if they never do.
+        try:
+            await asyncio.wait_for(joined.wait(), settings.client_join_timeout_s)
+        except TimeoutError:
+            logger.warning("No client joined within %.0f s, ending", settings.client_join_timeout_s)
+            await worker.cancel()
+
+    join_task = asyncio.create_task(end_if_nobody_joins())
     runner = WorkerRunner(handle_sigint=False)
     try:
         await runner.run(worker)
     finally:
+        join_task.cancel()
         cache_task.cancel()
+
+
+async def run_listen_bot(
+    transport: BaseTransport,
+    settings: Settings,
+    http: ModelHttp,
+    language: Lang | None,
+) -> None:
+    """Listen-only session (the web chatbot's mic): VAD, STT, transcripts to the client."""
+    endpoint = settings.model_endpoint("stt")
+    if settings.stt_stream and endpoint is not None:
+        # Live partials, and the server decides when a sentence ends (0.6 s of silence).
+        processors: list[FrameProcessor] = [
+            AudioEngineStreamingSTTService(endpoint=endpoint, language=language)
+        ]
+    else:
+        clients = build_clients(settings, http)
+        vad_params = VADParams(stop_secs=settings.vad_stop_secs)
+        processors = [
+            VADProcessor(vad_analyzer=SileroVADAnalyzer(params=vad_params)),
+            ListenSTTService(
+                stt=clients.stt, language=language, stt_ttfb_timeout=settings.stt_ttfb_timeout_s
+            ),
+        ]
+    worker = PipelineWorker(
+        Pipeline([transport.input(), *processors, transport.output()]),
+        params=PipelineParams(enable_metrics=True),
+    )
+    joined = asyncio.Event()
+
+    @transport.event_handler("on_client_connected")
+    async def on_client_connected(transport: object, client: object) -> None:
+        logger.info("Client connected, listen-only (language=%s)", language or "auto")
+        joined.set()
+
+    @transport.event_handler("on_client_disconnected")
+    async def on_client_disconnected(transport: object, client: object) -> None:
+        await worker.cancel()
+
+    async def end_if_nobody_joins() -> None:
+        try:
+            await asyncio.wait_for(joined.wait(), settings.client_join_timeout_s)
+        except TimeoutError:
+            logger.warning("No client joined within %.0f s, ending", settings.client_join_timeout_s)
+            await worker.cancel()
+
+    join_task = asyncio.create_task(end_if_nobody_joins())
+    try:
+        await WorkerRunner(handle_sigint=False).run(worker)
+    finally:
+        join_task.cancel()

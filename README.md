@@ -5,13 +5,13 @@ Realtime voice module for a bilingual (Vietnamese–English) AI English teacher,
 
 The module sits between the learner's browser and the team's model servers. It:
 
-- streams audio both ways with the browser over WebRTC (echo cancellation, Opus, barge-in);
+- streams audio both ways with the browser over WebRTC (echo cancellation, Opus, barge-in): through a [Daily](https://daily.co) room in production (`POST /start`), or peer-to-peer with SmallWebRTC for local development (`POST /api/offer`);
 - decides when a learner turn starts and ends (push-to-talk by default, VAD optional) and locks the mic while the teacher speaks during practice;
 - picks the right STT model for what the lesson is waiting for, scores pronunciation in parallel, and notices when the learner switches to Vietnamese;
 - splits the LLM output into `<vi>` / `<en>` segments, speaks each one with the right voice, and sends two-colour subtitles;
 - runs a 5-step lesson (PPP: warm-up, presentation, practice, production, wrap-up) as a state machine with Pipecat Flows, where code (not the LLM) decides when a step is passed.
 
-It does **not** contain any model. STT, pronunciation scoring and TTS are served from [Modal](https://modal.com) web endpoints, and the LLM from a service on [Railway](https://railway.com). Out of scope: the CMS, the error book / SRS, data storage (everything goes through the main backend's API) and authentication (the module only receives a session token signed by the main backend).
+It does **not** contain any model. STT, pronunciation scoring and TTS are served from [Modal](https://modal.com) web endpoints, and the LLM is Gemini (Google's OpenAI-compatible endpoint). Out of scope: the CMS, the error book / SRS, data storage (everything goes through the main backend's API) and authentication (the module only receives a session token signed by the main backend).
 
 ## Status
 
@@ -20,8 +20,8 @@ This is a working skeleton:
 | Part | State |
 | --- | --- |
 | Pipeline, turn taking, mic lock, language routing, lesson flow, HTTP signalling | Implemented and unit-tested |
-| LLM (Railway) | Real: any OpenAI-compatible gateway with **tool calling** (required by Pipecat Flows) |
-| STT, pronunciation scoring, TTS (Modal) | Shared HTTP transport ready (auth, timeouts, retries, streaming, wake-up); request/response mapping per server still to be written, fakes used meanwhile |
+| LLM (Gemini) | Real: Gemini by default; any OpenAI-compatible endpoint with **tool calling** (required by Pipecat Flows) works |
+| STT, pronunciation scoring (Audio-Engine), TTS (Multilingual-Voice-Engine) | Real clients in `adapters/model_clients.py`, used when the URL is set; fakes otherwise. Not yet tested against the live servers |
 | Lesson loading, session token check, per-turn logging, checkpoints, quick-action buttons, `set_vi_level`, Examiner | Not started (see [Roadmap](#roadmap)) |
 
 With the fakes, STT returns an empty transcript and TTS plays a beep whose length follows the sentence (330 Hz for Vietnamese, 440 Hz for English). You can connect a client and hear the teacher's turns, but the learner is not understood yet.
@@ -30,14 +30,14 @@ With the fakes, STT returns an empty transcript and TTS plays a beep whose lengt
 
 - Python 3.12 (see `.python-version`)
 - [uv](https://docs.astral.sh/uv/) 0.12+
-- An OpenAI-compatible LLM endpoint that supports tool calling (the team's Railway service)
+- A Gemini API key (or another OpenAI-compatible LLM endpoint with tool calling)
 - Optionally, the team's STT / pronunciation / TTS endpoints on Modal
 
 ## Quick start
 
 ```bash
 uv sync                      # create .venv and install locked dependencies
-cp .env.example .env         # then set VA_LLM_BASE_URL and VA_LLM_API_KEY
+cp .env.example .env         # then set VA_LLM_API_KEY (Gemini key)
 uv run voiceagent-engine     # serves on http://0.0.0.0:7860
 curl localhost:7860/health   # {"status":"ok","active_sessions":0,"max_sessions":4}
 ```
@@ -52,22 +52,29 @@ All settings are environment variables with the `VA_` prefix, read from the proc
 | --- | --- | --- |
 | `VA_HOST` / `VA_PORT` | `0.0.0.0` / `7860` | HTTP server address |
 | `VA_LOG_LEVEL` | `INFO` | Log level of this package (Pipecat logs through loguru separately) |
-| `VA_MAX_SESSIONS` | `4` | Concurrent lessons per process; new offers get `503` when full |
-| `VA_LLM_BASE_URL` | — (required) | Railway gateway, OpenAI-compatible, e.g. `https://<service>.up.railway.app/v1` |
-| `VA_LLM_API_KEY` | — (required) | API key; use any placeholder if the gateway does not check keys |
-| `VA_LLM_MODEL` | `teacher` | Model name sent to the gateway |
+| `VA_MAX_SESSIONS` | `4` | Concurrent lessons per process; new sessions get `503` when full |
+| `VA_CORS_ORIGINS` | `*` | Browser origins allowed to call `/start` and `/api/offer`, comma-separated. Set it to the web app's origin in production |
+| `VA_DAILY_API_KEY` | — | Daily API key; `POST /start` creates a room per session with it. Without it `/start` answers `503` |
+| `VA_DAILY_ROOM_EXP_HOURS` | `1.0` | Lifetime of each room and its token |
+| `VA_DAILY_ROOM_GEO` | — | Region of the rooms, e.g. `ap-southeast-1` for learners in Vietnam (Daily picks if unset) |
+| `VA_CLIENT_JOIN_TIMEOUT_S` | `60.0` | End a session whose browser has not joined after this long, freeing its slot |
+| `VA_LLM_BASE_URL` | `https://generativelanguage.googleapis.com/v1beta/openai/` | Gemini's OpenAI-compatible endpoint; change only to use another gateway |
+| `VA_LLM_API_KEY` | — (required) | Gemini API key |
+| `VA_LLM_MODEL` | `gemini-flash-lite-latest` | Gemini model; Flash-Lite answers in ~1 s, full Flash is much slower on a free key |
 | `VA_LLM_REQUEST_TIMEOUT_S` | `10.0` | Per-request timeout before Pipecat retries |
-| `VA_LLM_RETRY_ON_TIMEOUT` | `true` | Retry once on timeout (a waking Railway service). Connection errors are retried by the OpenAI client |
-| `VA_STT_URL` | — | Modal endpoint of the multilingual STT model |
-| `VA_PRON_URL` | — | Modal endpoint of pronunciation scoring |
-| `VA_TTS_URL` | — | Modal endpoint of the multilingual TTS model |
+| `VA_LLM_RETRY_ON_TIMEOUT` | `true` | Retry once on timeout. Connection errors are retried by the OpenAI client |
+| `VA_STT_URL` | — | Base URL of Audio-Engine; the client calls `POST /stt?language=en\|vi\|auto` |
+| `VA_PRON_URL` | — | Base URL of Audio-Engine (usually the same); the client calls `POST /assess?target=...` |
+| `VA_TTS_URL` | — | Base URL of Multilingual-Voice-Engine; the client calls `POST /v1/audio/speech` (streamed PCM) |
+| `VA_STT_API_KEY`, `VA_PRON_API_KEY`, `VA_TTS_API_KEY` | — | The server's own API key, sent as `X-API-Key` (Audio-Engine's `API_KEY`) |
+| `VA_TTS_VOICE_VI` / `VA_TTS_VOICE_EN` | — | Voice description sent to the TTS server per language (server default if unset) |
 | `VA_STT_MODAL_KEY` / `VA_STT_MODAL_SECRET`, `VA_PRON_MODAL_KEY` / `VA_PRON_MODAL_SECRET`, `VA_TTS_MODAL_KEY` / `VA_TTS_MODAL_SECRET` | — | Proxy auth token of the Modal workspace that owns each endpoint (each endpoint may be in a different account), sent as `Modal-Key` / `Modal-Secret`. Set both of a pair or neither |
 | `VA_MODEL_CONNECT_TIMEOUT_S` | `5.0` | Connect timeout for Modal requests |
 | `VA_MODEL_REQUEST_TIMEOUT_S` | `15.0` | Default total timeout for Modal requests (stricter per-call limits such as `VA_PRON_TIMEOUT_S` still apply) |
-| `VA_WARMUP_ON_OFFER` | `true` | Wake every configured Modal endpoint and the LLM when a new WebRTC offer arrives |
+| `VA_WARMUP_ON_OFFER` | `true` | Wake every configured Modal endpoint and the LLM when a new session starts (`/start` or `/api/offer`) |
 | `VA_WARMUP_TIMEOUT_S` | `90.0` | How long a wake-up request may wait for a cold start |
 | `VA_WARMUP_MIN_INTERVAL_S` | `30.0` | Minimum time between two wake-ups (several learners joining at once trigger one) |
-| `VA_TTS_SAMPLE_RATE` | `24000` | Output sample rate. The TTS model must produce this rate for both languages |
+| `VA_TTS_SAMPLE_RATE` | `24000` | Output sample rate. Must be `48000` when `VA_TTS_URL` is set (VoxCPM2 output; checked at startup) |
 | `VA_SLOW_SPEECH_RATE` | `0.75` | Speed for `<en slow>` segments and the "say it slowly" action |
 | `VA_INPUT_MODE` | `ptt` | `ptt` (push-to-talk) or `vad` (Silero VAD + Smart Turn) |
 | `VA_PTT_TAIL_S` | `0.25` | Audio kept after the talk button is released, so the last sound isn't cut |
@@ -77,6 +84,15 @@ All settings are environment variables with the `VA_` prefix, read from the proc
 | `VA_PRON_TIMEOUT_S` | `4.0` | Give up on pronunciation scoring after this; the turn continues unscored |
 | `VA_FILLER_DELAY_S` | `0.8` | If scoring takes longer, the teacher says a filler sentence once |
 | `VA_FILLER_TEXT` | `Để cô nghe lại nhé.` | The filler sentence (Vietnamese, pre-synthesized in the background at session start) |
+
+## Connecting the team's services
+
+| Service | Repo | How this module reaches it |
+| --- | --- | --- |
+| Web app + main API | English-Teacher | Production: `VITE_BOT_URL=https://<bot host>/start` (Daily). Local: `VITE_BOT_URL=http://localhost:7860/api/offer` (SmallWebRTC). It sends no push-to-talk messages, so run with `VA_INPUT_MODE=vad`. Its `requestData` (`level`, `scenario`, `ui_lang`, `pace`) is not read yet (the demo lesson runs) |
+| STT + pronunciation | Audio-Engine | `VA_STT_URL` / `VA_PRON_URL` (+ `VA_*_API_KEY` if its `API_KEY` is set) |
+| TTS | Multilingual-Voice-Engine | `VA_TTS_URL`, `VA_TTS_SAMPLE_RATE=48000`. The server synthesises one request at a time (inference lock) |
+| LLM | Gemini | `VA_LLM_API_KEY` = Gemini key; URL and model have Gemini defaults. LLM-Engine (a Python library with its own turn API) is not used by this module |
 
 ## Checks
 
@@ -160,15 +176,16 @@ The worker prepends an `RTVIProcessor` automatically; it exchanges events with t
 
 ## Client protocol
 
-Use `@pipecat-ai/client-js` (or the React SDK) with the SmallWebRTC transport.
+Use `@pipecat-ai/client-js` (or the React SDK): `DailyTransport` with `startBotAndConnect({endpoint: '<host>/start', requestData: {transport: 'daily', createDailyRoom: true, body}})`, or `SmallWebRTCTransport` with `/api/offer` for local development.
 
 | Endpoint | Purpose |
 | --- | --- |
+| `POST /start` | Body `{transport: "daily", createDailyRoom: true, body: {...}}` → `{dailyRoom, dailyToken, sessionId}`; the bot joins the room and the browser joins with the token. Errors: `400 unsupported_transport`, `503 daily_not_configured` / `capacity_exceeded`, `502 daily_unavailable` |
 | `POST /api/offer` | SDP offer → answer (`{sdp, type, pc_id}`). Body: `{sdp, type, pc_id?, restart_pc?, request_data?}`. `503 {"error": {"code": "capacity_exceeded", ...}}` when all session slots are taken |
 | `PATCH /api/offer` | Trickled ICE candidates: `{pc_id, candidates: [{candidate, sdp_mid, sdp_mline_index}]}` |
 | `GET /health` | `{status, active_sessions, max_sessions}` |
 
-The `/api/offer` body and answer shape are fixed by the Pipecat client SDK, which is why they do not use the service's error envelope for success responses.
+The `/start` and `/api/offer` bodies and answer shapes are fixed by the Pipecat client SDK, which is why they do not use the service's error envelope for success responses.
 
 **Client → server** (`sendClientMessage(type, data)`):
 
@@ -283,19 +300,22 @@ Pipecat changes its API often. Keep the minor version pinned (`pipecat-ai==1.14.
 - **Cold starts.** Containers scale to zero. To hide most of the start-up time, the engine sends a `GET` to every configured endpoint as soon as a new WebRTC offer arrives (`VA_WARMUP_ON_OFFER`). The wake-up carries the endpoint's token, since Modal rejects unauthenticated requests before starting a container. Any response from the app, even `404` or `405`, counts as awake, so endpoints need no special health route; `401` / `403` is logged as a token problem. For predictable latency during class hours, keep containers warm on the Modal side (`min_containers`, a longer `scaledown_window`). Audio-cache pre-synthesis runs in the background, so a cold TTS container never blocks a session from starting.
 - **TTS** must stream PCM as it is generated (e.g. a FastAPI `StreamingResponse`) and stop when the client disconnects.
 
-### LLM on Railway
+### LLM (Gemini)
 
-- Use the public domain (`https://<service>.up.railway.app/v1`). Railway's private network (`*.railway.internal`) does not wake a service whose sleeping (serverless) mode is on, so use it only with sleeping disabled.
-- With sleeping enabled, the first request after idle can be slow or fail. The engine wakes the LLM together with the Modal endpoints when an offer arrives. Pipecat also retries once on timeout (`VA_LLM_RETRY_ON_TIMEOUT`), and the OpenAI client retries connection errors.
-- The gateway must expose the OpenAI Chat Completions API with streaming and tool calling.
+- Default: Gemini's OpenAI-compatible endpoint (`https://generativelanguage.googleapis.com/v1beta/openai/`) with `gemini-flash-lite-latest`. Only `VA_LLM_API_KEY` (the Gemini key) is required.
+- Free keys (Nov 2026): Flash-Lite answers in about 1 s; full Flash can take 25 s or time out; Pro models often return `429`; `gemini-2.5-*` is retired (`404`).
+- Google's API never sleeps, so it is not woken at session start. A self-hosted gateway set in `VA_LLM_BASE_URL` is woken together with the Modal endpoints.
+- Any other gateway must expose the OpenAI Chat Completions API with streaming and tool calling.
 
 ### Hosting this engine
 
-WebRTC media normally flows over UDP. Wherever this engine runs, learners behind strict NATs or on platforms without inbound UDP need a TURN server (e.g. coturn, or a managed TURN service). Check this before choosing a host.
+With Daily (`/start`) the bot connects out to Daily's servers like any client, so the host needs no inbound UDP and no TURN server: any host that keeps a long-running process works (Modal, Railway, Fly, a VPS). Put it in the same region as the model servers and the Daily rooms (`VA_DAILY_ROOM_GEO`).
+
+SmallWebRTC (`/api/offer`) is peer-to-peer over UDP, so it is for local development; learners behind strict NATs would need a TURN server.
 
 ## Roadmap
 
-1. Real Modal STT, pronunciation and TTS clients (request/response mapping on top of `ModelHttp`); a browser test page with a push-to-talk button.
+1. Test the real clients against the live servers; `verbatim` STT and TTS `speed` (the TTS streaming path ignores it, so `<en slow>` is not slower yet); a browser test page with a push-to-talk button.
 2. A full-pipeline test with a scripted LLM, to check that the filler `TTSSpeakFrame` passes the user aggregator and the transcript that follows is not dropped.
 3. Load the lesson session, persona and recent mistakes from the main backend; verify the session token in `request_data`.
 4. `SessionRecorder`: per-turn transcript, scores and per-stage latency to the main backend; checkpoints for reconnecting at the right step.
