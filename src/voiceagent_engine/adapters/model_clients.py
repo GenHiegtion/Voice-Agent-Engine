@@ -1,13 +1,16 @@
 """Real clients for the team's model servers.
 
 - STT and pronunciation: Audio-Engine (``POST /stt``, ``POST /assess``).
-- TTS: Multilingual-Voice-Engine (``POST /v1/audio/speech``, streamed raw PCM).
+- TTS: Multilingual-Voice-Engine (``POST /v1/audio/speech``): streamed raw PCM at
+  normal speed, a whole WAV when the segment must be slowed down.
 
 Each client only maps requests and responses; auth, timeouts and retries live in
 ``ModelHttp``.
 """
 
+import io
 import logging
+import wave
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -25,6 +28,12 @@ ASSESS_PATH = "/assess"
 SPEECH_PATH = "/v1/audio/speech"
 # Audio-Engine reports per-word probability only for Whisper; Qwen3-ASR gives none.
 UNKNOWN_WORD_CONFIDENCE = 1.0
+# Sample rate Multilingual-Voice-Engine (VoxCPM2) produces; it does not resample.
+VOICE_ENGINE_SAMPLE_RATE = 48000
+NORMAL_SPEED = 1.0
+PCM16_SAMPLE_WIDTH = 2
+# Size of the chunks a whole (slowed-down) WAV is split into before yielding.
+WAV_CHUNK_SECONDS = 0.1
 
 
 def _json(response: httpx.Response, endpoint: ModelEndpoint) -> dict[str, Any]:
@@ -86,6 +95,22 @@ def parse_assess(body: dict[str, Any]) -> PronResult:
     return PronResult(accuracy=float(body.get("score", 0.0)), words=tuple(words))
 
 
+def wav_to_pcm16(wav_bytes: bytes, *, sample_rate: int, endpoint: ModelEndpoint) -> bytes:
+    """Raw PCM16 mono frames of a WAV file; AdapterError if its format is not that."""
+    try:
+        with wave.open(io.BytesIO(wav_bytes), "rb") as wav:
+            channels, width, rate = wav.getnchannels(), wav.getsampwidth(), wav.getframerate()
+            frames = wav.readframes(wav.getnframes())
+    except (wave.Error, EOFError) as e:
+        raise AdapterError(f"{endpoint.name}: response is not a readable WAV file") from e
+    if (channels, width, rate) != (1, PCM16_SAMPLE_WIDTH, sample_rate):
+        raise AdapterError(
+            f"{endpoint.name}: expected 16-bit mono WAV at {sample_rate} Hz, got "
+            f"{channels} channel(s), {width * 8}-bit at {rate} Hz"
+        )
+    return frames
+
+
 class AudioEngineSttClient:
     """SttClient over Audio-Engine ``POST /stt`` (multipart WAV)."""
 
@@ -133,8 +158,12 @@ class AudioEnginePronClient:
 class VoiceEngineTtsClient:
     """TtsClient over Multilingual-Voice-Engine's OpenAI-style speech endpoint.
 
-    Asks for streamed raw PCM16 mono. The server produces the model's own rate
-    (48 kHz for VoxCPM2), so ``VA_TTS_SAMPLE_RATE`` must match it.
+    Normal speed streams raw PCM16 mono. The server's streaming path ignores
+    ``speed``, so slowed-down segments (``<en slow>``) ask for a whole WAV, which
+    the server time-stretches, then split it into PCM chunks. Those segments are
+    short model sentences and usually already pre-synthesized into the cache.
+    The server produces the model's own rate (48 kHz for VoxCPM2), so
+    ``VA_TTS_SAMPLE_RATE`` must match it.
     """
 
     def __init__(
@@ -143,34 +172,49 @@ class VoiceEngineTtsClient:
         endpoint: ModelEndpoint,
         *,
         voices: dict[Lang, str | None] | None = None,
+        sample_rate: int = VOICE_ENGINE_SAMPLE_RATE,
     ):
         """``voices`` maps a language to a voice description (None = server default)."""
         self._http = http
         self._endpoint = endpoint
         self._voices = voices or {}
+        self._sample_rate = sample_rate
 
     def request_body(self, text: str, lang: Lang, speed: float) -> dict[str, Any]:
-        """JSON body for one segment."""
+        """JSON body for one segment: streamed PCM at normal speed, else a whole WAV."""
+        streaming = speed == NORMAL_SPEED
         body: dict[str, Any] = {
             "input": text,
+            # Only picks the server's sentence-splitting rules; the model detects language.
             "language": lang.value,
-            "response_format": "pcm",
-            "stream": True,
-            # Ignored by the streaming path of the server today; kept for when it is not.
+            "response_format": "pcm" if streaming else "wav",
+            "stream": streaming,
             "speed": speed,
         }
         if voice := self._voices.get(lang):
             body["voice"] = voice
         return body
 
-    async def stream(self, text: str, *, lang: Lang, speed: float = 1.0) -> AsyncIterator[bytes]:
+    async def stream(
+        self, text: str, *, lang: Lang, speed: float = NORMAL_SPEED
+    ) -> AsyncIterator[bytes]:
         """Yield PCM16 chunks, each a whole number of samples."""
+        body = self.request_body(text, lang, speed)
+        if not body["stream"]:
+            async for chunk in self._slowed(body):
+                yield chunk
+            return
         leftover = b""
-        async for chunk in self._http.stream(
-            self._endpoint, path=SPEECH_PATH, json=self.request_body(text, lang, speed)
-        ):
+        async for chunk in self._http.stream(self._endpoint, path=SPEECH_PATH, json=body):
             data = leftover + chunk
-            cut = len(data) - len(data) % 2
+            cut = len(data) - len(data) % PCM16_SAMPLE_WIDTH
             leftover = data[cut:]
             if cut:
                 yield data[:cut]
+
+    async def _slowed(self, body: dict[str, Any]) -> AsyncIterator[bytes]:
+        response = await self._http.post(self._endpoint, path=SPEECH_PATH, json=body)
+        pcm = wav_to_pcm16(response.content, sample_rate=self._sample_rate, endpoint=self._endpoint)
+        chunk = int(WAV_CHUNK_SECONDS * self._sample_rate) * PCM16_SAMPLE_WIDTH
+        for start in range(0, len(pcm), chunk):
+            yield pcm[start : start + chunk]
