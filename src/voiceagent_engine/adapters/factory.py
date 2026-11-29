@@ -7,6 +7,7 @@ from voiceagent_engine.adapters.base import PronClient, SttClient, TtsClient
 from voiceagent_engine.adapters.fakes import FakePronClient, FakeSttClient, FakeTtsClient
 from voiceagent_engine.adapters.http import ModelHttp
 from voiceagent_engine.adapters.model_clients import (
+    VOICE_ENGINE_SAMPLE_RATE,
     AudioEnginePronClient,
     AudioEngineSttClient,
     VoiceEngineTtsClient,
@@ -15,9 +16,6 @@ from voiceagent_engine.config.settings import ConfigError, Settings
 from voiceagent_engine.core.models import Lang
 
 logger = logging.getLogger(__name__)
-
-# Sample rate Multilingual-Voice-Engine (VoxCPM2) produces; it does not resample.
-VOICE_ENGINE_SAMPLE_RATE = 48000
 
 
 @dataclass(frozen=True)
@@ -55,6 +53,7 @@ def build_clients(settings: Settings, http: ModelHttp) -> ModelClients:
                 http,
                 tts_ep,
                 voices={Lang.VI: settings.tts_voice_vi, Lang.EN: settings.tts_voice_en},
+                sample_rate=settings.tts_sample_rate,
             )
             if tts_ep
             else FakeTtsClient(sample_rate=settings.tts_sample_rate)

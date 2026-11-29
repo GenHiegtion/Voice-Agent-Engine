@@ -1,4 +1,6 @@
+import io
 import json
+import wave
 from collections.abc import Callable
 
 import httpx
@@ -122,7 +124,7 @@ def test_parse_assess_older_server_without_word_scores() -> None:
 async def test_tts_streams_pcm_and_keeps_whole_samples() -> None:
     http, seen = make_http(lambda r: httpx.Response(200, content=b"\x01\x02\x03\x04\x05"))
     client = VoiceEngineTtsClient(http, TTS, voices={Lang.VI: "giọng nữ miền Bắc"})
-    chunks = [c async for c in client.stream("Xin chào", lang=Lang.VI, speed=0.75)]
+    chunks = [c async for c in client.stream("Xin chào", lang=Lang.VI)]
     body = json.loads(seen[0].content)
     assert seen[0].url.path == "/v1/audio/speech"
     assert body == {
@@ -130,11 +132,45 @@ async def test_tts_streams_pcm_and_keeps_whole_samples() -> None:
         "language": "vi",
         "response_format": "pcm",
         "stream": True,
-        "speed": 0.75,
+        "speed": 1.0,
         "voice": "giọng nữ miền Bắc",
     }
     assert b"".join(chunks) == b"\x01\x02\x03\x04"
     assert all(len(c) % 2 == 0 for c in chunks)
+
+
+def make_wav(frames: bytes, *, rate: int = 48000, channels: int = 1) -> bytes:
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as wav:
+        wav.setnchannels(channels)
+        wav.setsampwidth(2)
+        wav.setframerate(rate)
+        wav.writeframes(frames)
+    return buffer.getvalue()
+
+
+async def test_tts_slow_segment_requests_whole_wav_and_yields_its_pcm() -> None:
+    # The server ignores speed when streaming, so slowed text must use the WAV path.
+    pcm = bytes(range(256)) * 50  # 12800 bytes = 6400 samples, more than one chunk
+    http, seen = make_http(lambda r: httpx.Response(200, content=make_wav(pcm)))
+    client = VoiceEngineTtsClient(http, TTS)
+    chunks = [c async for c in client.stream("I would like a coffee.", lang=Lang.EN, speed=0.75)]
+    body = json.loads(seen[0].content)
+    assert (body["stream"], body["response_format"], body["speed"]) == (False, "wav", 0.75)
+    assert b"".join(chunks) == pcm
+    assert len(chunks) > 1
+    assert all(len(c) % 2 == 0 for c in chunks)
+
+
+@pytest.mark.parametrize(
+    "content",
+    [make_wav(b"\x00\x00", rate=24000), make_wav(b"\x00\x00" * 2, channels=2), b"not a wav"],
+)
+async def test_tts_slow_segment_rejects_unexpected_wav(content: bytes) -> None:
+    http, _ = make_http(lambda r: httpx.Response(200, content=content))
+    client = VoiceEngineTtsClient(http, TTS)
+    with pytest.raises(AdapterError):
+        _ = [c async for c in client.stream("Hello", lang=Lang.EN, speed=0.75)]
 
 
 def test_tts_body_without_voice_uses_server_default() -> None:
