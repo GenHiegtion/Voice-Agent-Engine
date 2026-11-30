@@ -24,6 +24,7 @@ from pipecat.workers.runner import WorkerRunner
 
 from voiceagent_engine.adapters.factory import build_clients
 from voiceagent_engine.adapters.http import ModelHttp
+from voiceagent_engine.adapters.warmup import keep_warm
 from voiceagent_engine.config.settings import Settings
 from voiceagent_engine.core.models import Lang, Segment
 from voiceagent_engine.flows.lesson_flow import LessonFlow
@@ -96,7 +97,8 @@ async def run_bot(
     """Run one lesson session until the client disconnects, never joins, or the lesson ends."""
     lesson = lesson or demo_lesson()  # TODO(backend): load LessonSession from the main backend
     turn = TurnContext(input_mode=settings.input_mode)
-    clients = build_clients(settings, http)
+    # TODO(backend): the lesson brings its teacher's admin-uploaded voice clip.
+    clients = build_clients(settings, http, voice=lesson.teacher_voice)
     cache = AudioCache()
     # Pre-synthesize in the background: a cold TTS container on Modal can take tens of
     # seconds, and the session must not wait for it. Cache misses fall back to live TTS.
@@ -181,12 +183,26 @@ async def run_bot(
             await worker.cancel()
 
     join_task = asyncio.create_task(end_if_nobody_joins())
+    background = [join_task, cache_task]
+    if settings.keep_warm_interval_s > 0:
+        # Modal scales a container down after a short idle window; the learner's
+        # thinking time must not cost a cold start (about 100 s) on the next sentence.
+        background.append(
+            asyncio.create_task(
+                keep_warm(
+                    http,
+                    settings.model_endpoints(),
+                    interval_s=settings.keep_warm_interval_s,
+                    timeout_s=settings.warmup_timeout_s,
+                )
+            )
+        )
     runner = WorkerRunner(handle_sigint=False)
     try:
         await runner.run(worker)
     finally:
-        join_task.cancel()
-        cache_task.cancel()
+        for task in background:
+            task.cancel()
 
 
 async def run_listen_bot(

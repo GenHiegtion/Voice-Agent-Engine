@@ -21,7 +21,7 @@ This is a working skeleton:
 | --- | --- |
 | Pipeline, turn taking, mic lock, language routing, lesson flow, HTTP signalling | Implemented and unit-tested |
 | LLM (Gemini) | Real: Gemini by default; any OpenAI-compatible endpoint with **tool calling** (required by Pipecat Flows) works |
-| STT, pronunciation scoring (Audio-Engine), TTS (Multilingual-Voice-Engine) | Real clients in `adapters/model_clients.py`, used when the URL is set; fakes otherwise. Not yet tested against the live servers |
+| STT, pronunciation scoring (Audio-Engine), TTS (voice-cloning service) | Real clients in `adapters/model_clients.py`, used when the URL is set; fakes otherwise. Not yet tested against the live servers |
 | Lesson loading, session token check, per-turn logging, checkpoints, quick-action buttons, `set_vi_level`, Examiner | Not started (see [Roadmap](#roadmap)) |
 
 With the fakes, STT returns an empty transcript and TTS plays a beep whose length follows the sentence (330 Hz for Vietnamese, 440 Hz for English). You can connect a client and hear the teacher's turns, but the learner is not understood yet.
@@ -65,16 +65,18 @@ All settings are environment variables with the `VA_` prefix, read from the proc
 | `VA_LLM_RETRY_ON_TIMEOUT` | `true` | Retry once on timeout. Connection errors are retried by the OpenAI client |
 | `VA_STT_URL` | — | Base URL of Audio-Engine; the client calls `POST /stt?language=en\|vi\|auto` |
 | `VA_PRON_URL` | — | Base URL of Audio-Engine (usually the same); the client calls `POST /assess?target=...` |
-| `VA_TTS_URL` | — | Base URL of Multilingual-Voice-Engine; the client calls `POST /v1/audio/speech` (streamed PCM) |
+| `VA_TTS_URL` | — | Base URL of the voice-cloning TTS service; the client calls `POST /clone` (NDJSON-streamed PCM, or a whole WAV for slowed-down segments) |
 | `VA_STT_API_KEY`, `VA_PRON_API_KEY`, `VA_TTS_API_KEY` | — | The server's own API key, sent as `X-API-Key` (Audio-Engine's `API_KEY`) |
-| `VA_TTS_VOICE_VI` / `VA_TTS_VOICE_EN` | — | Voice description sent to the TTS server per language (server default if unset) |
+| `VA_TTS_REF_AUDIO` | — | Default teacher voice: path to a reference clip (1–30 s, any format ffmpeg reads, at most 4.5 MB). Required when `VA_TTS_URL` is set; used for lessons that bring no teacher voice of their own |
+| `VA_TTS_REF_TEXT` | — | The words spoken in that clip (optional; helps the model match the voice) |
 | `VA_STT_MODAL_KEY` / `VA_STT_MODAL_SECRET`, `VA_PRON_MODAL_KEY` / `VA_PRON_MODAL_SECRET`, `VA_TTS_MODAL_KEY` / `VA_TTS_MODAL_SECRET` | — | Proxy auth token of the Modal workspace that owns each endpoint (each endpoint may be in a different account), sent as `Modal-Key` / `Modal-Secret`. Set both of a pair or neither |
 | `VA_MODEL_CONNECT_TIMEOUT_S` | `5.0` | Connect timeout for Modal requests |
 | `VA_MODEL_REQUEST_TIMEOUT_S` | `15.0` | Default total timeout for Modal requests (stricter per-call limits such as `VA_PRON_TIMEOUT_S` still apply) |
 | `VA_WARMUP_ON_OFFER` | `true` | Wake every configured Modal endpoint and the LLM when a new session starts (`/start` or `/api/offer`) |
-| `VA_WARMUP_TIMEOUT_S` | `90.0` | How long a wake-up request may wait for a cold start |
+| `VA_WARMUP_TIMEOUT_S` | `180.0` | How long a wake-up request may wait for a cold start (a GPU TTS container takes about 100 s) |
+| `VA_KEEP_WARM_INTERVAL_S` | `15.0` | During a lesson, ping every Modal endpoint idle for this long, so its container is not scaled down while the learner thinks. Keep it below the shortest scale-down window (30 s for TTS); `0` turns it off |
 | `VA_WARMUP_MIN_INTERVAL_S` | `30.0` | Minimum time between two wake-ups (several learners joining at once trigger one) |
-| `VA_TTS_SAMPLE_RATE` | `24000` | Output sample rate. Must be `48000` when `VA_TTS_URL` is set (VoxCPM2 output; checked at startup) |
+| `VA_TTS_SAMPLE_RATE` | `48000` | Output sample rate. Must be `48000` when `VA_TTS_URL` is set (the TTS service's output; checked at startup) |
 | `VA_SLOW_SPEECH_RATE` | `0.75` | Speed for `<en slow>` segments and the "say it slowly" action |
 | `VA_INPUT_MODE` | `ptt` | `ptt` (push-to-talk) or `vad` (Silero VAD + Smart Turn) |
 | `VA_PTT_TAIL_S` | `0.25` | Audio kept after the talk button is released, so the last sound isn't cut |
@@ -91,7 +93,7 @@ All settings are environment variables with the `VA_` prefix, read from the proc
 | --- | --- | --- |
 | Web app + main API | English-Teacher | Production: `VITE_BOT_URL=https://<bot host>/start` (Daily). Local: `VITE_BOT_URL=http://localhost:7860/api/offer` (SmallWebRTC). It sends no push-to-talk messages, so run with `VA_INPUT_MODE=vad`. Its `requestData` (`level`, `scenario`, `ui_lang`, `pace`) is not read yet (the demo lesson runs) |
 | STT + pronunciation | Audio-Engine | `VA_STT_URL` / `VA_PRON_URL` (+ `VA_*_API_KEY` if its `API_KEY` is set) |
-| TTS | Multilingual-Voice-Engine | `VA_TTS_URL`, `VA_TTS_SAMPLE_RATE=48000`. The server synthesises one request at a time (inference lock) |
+| TTS | Voice-cloning service | `VA_TTS_URL`, `VA_TTS_REF_AUDIO`, `VA_TTS_SAMPLE_RATE=48000`. One request per container: a second simultaneous lesson starts another container |
 | LLM | Gemini | `VA_LLM_API_KEY` = Gemini key; URL and model have Gemini defaults. LLM-Engine (a Python library with its own turn API) is not used by this module |
 
 ## Checks
@@ -223,7 +225,7 @@ Use `subtitle` for captions rather than RTVI's built-in bot-text events: the bui
 │   ├── core/                      pure logic: models, tag_parser, language_detect, criteria, annotation
 │   ├── session/                   turn_context, lesson data model, demo_lesson
 │   ├── adapters/                  base.py (Protocols, AdapterError), http.py (shared Modal transport),
-│   │                              warmup.py (wake-ups), factory.py (real vs fake per service), fakes.py
+│   │                              warmup.py (wake-ups, keep-warm), voice.py (teacher voice clips), factory.py (real vs fake per service), fakes.py
 │   ├── services/                  lesson_stt, bilingual_tts, audio_cache, llm
 │   ├── processors/                mic_gate, lang_tag_parser, transcript_annotator
 │   ├── flows/                     lesson_flow, prompts
@@ -279,7 +281,7 @@ What the pipeline expects from each server:
 
 - **STT:** one multilingual model, one call per complete utterance (WAV, 16-bit mono). Accepts an optional language (`en`, or none for auto-detection) and a `verbatim` option. Returns `text`, detected `lang`, utterance `confidence`, and per-word confidence. If the model cannot be forced to a language, the auto-detect result is used for both calls and one of them can be dropped.
 - **Pronunciation:** returns an overall `accuracy` (0–100) and a per-word `score` with an optional `error` label.
-- **TTS:** one multilingual model that takes the text, its language (`vi` / `en`) and a `speed`, and streams raw PCM16 mono at `VA_TTS_SAMPLE_RATE`. The server must stop generating when the client disconnects (barge-in cancels the stream).
+- **TTS:** one multilingual voice-cloning model. Each request carries the text, its language (`vi` / `en`) and the teacher's reference clip, so one lesson keeps one voice in both languages. It streams PCM16 mono at `VA_TTS_SAMPLE_RATE` and must stop generating when the client disconnects (barge-in cancels the stream). A `speed` other than 1 is only honoured for whole-file requests. Each teacher has their own clip (uploaded by an admin, brought by the lesson as `Lesson.teacher_voice`); `VA_TTS_REF_AUDIO` is the fallback.
 
 ### Tests
 
@@ -298,7 +300,8 @@ Pipecat changes its API often. Keep the minor version pinned (`pipecat-ai==1.14.
 - **One URL per feature.** A `fastapi_endpoint` function gets its own `https://<workspace>--<app>-<function>.modal.run` URL. For an `asgi_app` with several routes, set the URL to the app and pass the route as `path=` in the client.
 - **Authentication.** Deploy endpoints with `requires_proxy_auth=True`. A proxy token belongs to one workspace, so STT and TTS living in two different Modal accounts need two tokens: create one in each workspace (`modal workspace proxy-tokens` or the dashboard) and set `VA_STT_MODAL_KEY` / `VA_STT_MODAL_SECRET` and `VA_TTS_MODAL_KEY` / `VA_TTS_MODAL_SECRET` (and the `PRON` pair if scoring is protected too). Without a token an endpoint is public.
 - **Cold starts.** Containers scale to zero. To hide most of the start-up time, the engine sends a `GET` to every configured endpoint as soon as a new WebRTC offer arrives (`VA_WARMUP_ON_OFFER`). The wake-up carries the endpoint's token, since Modal rejects unauthenticated requests before starting a container. Any response from the app, even `404` or `405`, counts as awake, so endpoints need no special health route; `401` / `403` is logged as a token problem. For predictable latency during class hours, keep containers warm on the Modal side (`min_containers`, a longer `scaledown_window`). Audio-cache pre-synthesis runs in the background, so a cold TTS container never blocks a session from starting.
-- **TTS** must stream PCM as it is generated (e.g. a FastAPI `StreamingResponse`) and stop when the client disconnects.
+- **TTS** must stream audio as it is generated (NDJSON lines, flushed one by one) and stop when the client disconnects.
+- **Keep-warm.** A container is scaled down after a short idle window (30 s for TTS), and the next sentence would wait for a cold start. While a lesson runs, the engine pings each endpoint that has been idle for `VA_KEEP_WARM_INTERVAL_S`. It never pings an endpoint that is busy, since with one request per container a ping during synthesis could start a second container. Containers keep running (and billing) for the whole lesson, then scale down once the last lesson ends.
 
 ### LLM (Gemini)
 
@@ -315,7 +318,7 @@ SmallWebRTC (`/api/offer`) is peer-to-peer over UDP, so it is for local developm
 
 ## Roadmap
 
-1. Test the real clients against the live servers; `verbatim` STT and TTS `speed` (the TTS streaming path ignores it, so `<en slow>` is not slower yet); a browser test page with a push-to-talk button.
+1. Test the real clients against the live servers; `verbatim` STT; load each teacher's voice clip from the main backend; a browser test page with a push-to-talk button.
 2. A full-pipeline test with a scripted LLM, to check that the filler `TTSSpeakFrame` passes the user aggregator and the transcript that follows is not dropped.
 3. Load the lesson session, persona and recent mistakes from the main backend; verify the session token in `request_data`.
 4. `SessionRecorder`: per-turn transcript, scores and per-stage latency to the main backend; checkpoints for reconnecting at the right step.

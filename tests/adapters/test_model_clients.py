@@ -1,7 +1,8 @@
+import base64
 import io
 import json
 import wave
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 
 import httpx
 import pytest
@@ -12,15 +13,15 @@ from voiceagent_engine.adapters.http import ModelHttp
 from voiceagent_engine.adapters.model_clients import (
     AudioEnginePronClient,
     AudioEngineSttClient,
-    VoiceEngineTtsClient,
+    VoiceCloneTtsClient,
     parse_assess,
     parse_stt,
 )
 from voiceagent_engine.config.settings import ModelEndpoint, Settings
-from voiceagent_engine.core.models import Lang
+from voiceagent_engine.core.models import Lang, TeacherVoice
 
-AUDIO = ModelEndpoint("stt", "https://a--audio-engine-web.modal.run", api_key=SecretStr("k1"))
-TTS = ModelEndpoint("tts", "https://b--voice-engine.modal.run")
+AUDIO = ModelEndpoint("stt", "https://a--stt.modal.run", api_key=SecretStr("k1"))
+TTS = ModelEndpoint("tts", "https://b--tts.modal.run")
 
 
 def make_http(
@@ -121,22 +122,89 @@ def test_parse_assess_older_server_without_word_scores() -> None:
     ]
 
 
-async def test_tts_streams_pcm_and_keeps_whole_samples() -> None:
-    http, seen = make_http(lambda r: httpx.Response(200, content=b"\x01\x02\x03\x04\x05"))
-    client = VoiceEngineTtsClient(http, TTS, voices={Lang.VI: "giọng nữ miền Bắc"})
+VOICE = TeacherVoice(ref_audio_base64="Y2xpcA==", prompt_text="Hello, I am your teacher.")
+
+
+def ndjson(*messages: dict[str, object]) -> bytes:
+    return b"".join(json.dumps(m).encode() + b"\n" for m in messages)
+
+
+def audio(pcm: bytes, index: int = 0) -> dict[str, object]:
+    return {"type": "audio", "index": index, "chunk": base64.b64encode(pcm).decode()}
+
+
+META = {"type": "meta", "sample_rate": 48000, "channels": 1, "format": "pcm_s16le"}
+DONE = {"type": "done", "total_chunks": 2, "metrics": {}}
+
+
+async def test_tts_streams_ndjson_audio_in_the_teacher_voice() -> None:
+    body = ndjson(META, audio(b"\x01\x02"), audio(b"\x03\x04\x05\x06", 1), DONE)
+    http, seen = make_http(lambda r: httpx.Response(200, content=body))
+    client = VoiceCloneTtsClient(http, TTS, voice=VOICE)
     chunks = [c async for c in client.stream("Xin chào", lang=Lang.VI)]
-    body = json.loads(seen[0].content)
-    assert seen[0].url.path == "/v1/audio/speech"
-    assert body == {
-        "input": "Xin chào",
+    assert seen[0].url.path == "/clone"
+    assert json.loads(seen[0].content) == {
+        "text": "Xin chào",
+        "ref_audio_base64": "Y2xpcA==",
+        "prompt_text": "Hello, I am your teacher.",
         "language": "vi",
-        "response_format": "pcm",
         "stream": True,
-        "speed": 1.0,
-        "voice": "giọng nữ miền Bắc",
     }
+    assert chunks == [b"\x01\x02", b"\x03\x04\x05\x06"]
+
+
+async def test_tts_parses_lines_split_across_network_chunks() -> None:
+    body = ndjson(META, audio(b"\x01\x02\x03\x04"), DONE)
+
+    async def trickle() -> AsyncIterator[bytes]:
+        for start in range(0, len(body), 7):
+            yield body[start : start + 7]
+
+    http, _ = make_http(lambda r: httpx.Response(200, content=trickle()))
+    client = VoiceCloneTtsClient(http, TTS, voice=TeacherVoice("Y2xpcA=="))
+    chunks = [c async for c in client.stream("Hello", lang=Lang.EN)]
     assert b"".join(chunks) == b"\x01\x02\x03\x04"
-    assert all(len(c) % 2 == 0 for c in chunks)
+
+
+def test_tts_body_without_transcript_or_speed() -> None:
+    http, _ = make_http(lambda r: httpx.Response(200))
+    body = VoiceCloneTtsClient(http, TTS, voice=TeacherVoice("Y2xpcA==")).request_body(
+        "Hello", Lang.EN, 1.0
+    )
+    assert "prompt_text" not in body
+    assert "speed" not in body  # the service rejects speed != 1 when streaming
+
+
+@pytest.mark.parametrize(
+    ("body", "match"),
+    [
+        (
+            ndjson(
+                META,
+                audio(b"\x01\x02"),
+                {"type": "error", "error_code": "CUDA_OOM", "message": "x"},
+            ),
+            "CUDA_OOM",
+        ),
+        (ndjson(META, audio(b"\x01\x02")), "without a done"),
+        (ndjson({**META, "sample_rate": 24000}, DONE), "24000 Hz"),
+        (ndjson(META, audio(b"\x01")), "half sample"),
+        (b"not json\n", "not JSON"),
+    ],
+)
+async def test_tts_stream_failures_raise_adapter_error(body: bytes, match: str) -> None:
+    http, _ = make_http(lambda r: httpx.Response(200, content=body))
+    client = VoiceCloneTtsClient(http, TTS, voice=VOICE)
+    with pytest.raises(AdapterError, match=match):
+        _ = [c async for c in client.stream("Hello", lang=Lang.EN)]
+
+
+async def test_tts_error_before_audio_is_an_http_error() -> None:
+    error = {"type": "error", "error_code": "REF_AUDIO_TOO_SHORT", "message": "clip < 1 s"}
+    http, _ = make_http(lambda r: httpx.Response(400, json=error))
+    client = VoiceCloneTtsClient(http, TTS, voice=VOICE)
+    with pytest.raises(AdapterError, match="REF_AUDIO_TOO_SHORT"):
+        _ = [c async for c in client.stream("Hello", lang=Lang.EN)]
 
 
 def make_wav(frames: bytes, *, rate: int = 48000, channels: int = 1) -> bytes:
@@ -149,31 +217,50 @@ def make_wav(frames: bytes, *, rate: int = 48000, channels: int = 1) -> bytes:
     return buffer.getvalue()
 
 
-async def test_tts_slow_segment_requests_whole_wav_and_yields_its_pcm() -> None:
-    # The server ignores speed when streaming, so slowed text must use the WAV path.
+def whole_file(wav: bytes) -> dict[str, object]:
+    return {
+        "status": "success",
+        "audio_base64": base64.b64encode(wav).decode(),
+        "format": "wav",
+        "sample_rate": 48000,
+        "metrics": {},
+    }
+
+
+async def test_tts_slow_segment_requests_whole_file_and_yields_its_pcm() -> None:
+    # The service changes speed only for whole-file requests.
     pcm = bytes(range(256)) * 50  # 12800 bytes = 6400 samples, more than one chunk
-    http, seen = make_http(lambda r: httpx.Response(200, content=make_wav(pcm)))
-    client = VoiceEngineTtsClient(http, TTS)
+    http, seen = make_http(lambda r: httpx.Response(200, json=whole_file(make_wav(pcm))))
+    client = VoiceCloneTtsClient(http, TTS, voice=VOICE)
     chunks = [c async for c in client.stream("I would like a coffee.", lang=Lang.EN, speed=0.75)]
     body = json.loads(seen[0].content)
-    assert (body["stream"], body["response_format"], body["speed"]) == (False, "wav", 0.75)
+    assert (body["stream"], body["speed"]) == (False, 0.75)
     assert b"".join(chunks) == pcm
     assert len(chunks) > 1
     assert all(len(c) % 2 == 0 for c in chunks)
 
 
+async def test_tts_slow_segment_too_long_for_whole_file_streams_at_normal_speed() -> None:
+    http, seen = make_http(lambda r: httpx.Response(200, content=ndjson(META, DONE)))
+    client = VoiceCloneTtsClient(http, TTS, voice=VOICE)
+    _ = [c async for c in client.stream("a" * 501, lang=Lang.EN, speed=0.75)]
+    body = json.loads(seen[0].content)
+    assert body["stream"] is True
+    assert "speed" not in body
+
+
 @pytest.mark.parametrize(
-    "content",
-    [make_wav(b"\x00\x00", rate=24000), make_wav(b"\x00\x00" * 2, channels=2), b"not a wav"],
+    "result",
+    [
+        whole_file(make_wav(b"\x00\x00", rate=24000)),
+        whole_file(make_wav(b"\x00\x00" * 2, channels=2)),
+        whole_file(b"not a wav"),
+        {"status": "success", "audio_base64": "%%%"},
+        {"status": "success"},
+    ],
 )
-async def test_tts_slow_segment_rejects_unexpected_wav(content: bytes) -> None:
-    http, _ = make_http(lambda r: httpx.Response(200, content=content))
-    client = VoiceEngineTtsClient(http, TTS)
+async def test_tts_slow_segment_rejects_unexpected_result(result: dict[str, object]) -> None:
+    http, _ = make_http(lambda r: httpx.Response(200, json=result))
+    client = VoiceCloneTtsClient(http, TTS, voice=VOICE)
     with pytest.raises(AdapterError):
         _ = [c async for c in client.stream("Hello", lang=Lang.EN, speed=0.75)]
-
-
-def test_tts_body_without_voice_uses_server_default() -> None:
-    http, _ = make_http(lambda r: httpx.Response(200))
-    body = VoiceEngineTtsClient(http, TTS).request_body("Hello", Lang.EN, 1.0)
-    assert "voice" not in body

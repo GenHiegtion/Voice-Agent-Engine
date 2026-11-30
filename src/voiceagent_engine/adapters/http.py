@@ -8,9 +8,12 @@ token travels with the endpoint, not with the client.
 """
 
 import asyncio
+import contextlib
 import logging
+import math
 import time
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Iterator, Mapping
+from dataclasses import dataclass
 from typing import Any
 
 import httpx
@@ -40,13 +43,43 @@ def auth_headers(endpoint: ModelEndpoint) -> dict[str, str]:
     return headers
 
 
+@dataclass
+class _Activity:
+    in_flight: int = 0
+    last_end: float = -math.inf
+
+
 class ModelHttp:
-    """POST / stream / wake requests with per-endpoint auth, timeouts and retries."""
+    """POST / stream / wake requests with per-endpoint auth, timeouts and retries.
+
+    Also records when each endpoint was last used, so keep-warm pings can skip an
+    endpoint that is busy or was just called (see ``idle_s``).
+    """
 
     def __init__(self, client: httpx.AsyncClient, *, max_retries: int = DEFAULT_MAX_RETRIES):
         """Wrap an AsyncClient that carries the default timeouts."""
         self._client = client
         self._max_retries = max_retries
+        self._activity: dict[str, _Activity] = {}
+
+    @contextlib.contextmanager
+    def _track(self, endpoint: ModelEndpoint) -> Iterator[None]:
+        activity = self._activity.setdefault(endpoint.url, _Activity())
+        activity.in_flight += 1
+        try:
+            yield
+        finally:
+            activity.in_flight -= 1
+            activity.last_end = time.monotonic()
+
+    def idle_s(self, endpoint: ModelEndpoint) -> float:
+        """Seconds since the last request to ``endpoint`` ended: 0 while one is in flight."""
+        activity = self._activity.get(endpoint.url)
+        if activity is None:
+            return math.inf
+        if activity.in_flight:
+            return 0.0
+        return time.monotonic() - activity.last_end
 
     @classmethod
     def from_settings(
@@ -85,6 +118,32 @@ class ModelHttp:
         Connection errors and 502/503/504 are retried (a cold container); read
         timeouts are not, since retrying would double the learner's wait.
         """
+        with self._track(endpoint):
+            return await self._post(
+                endpoint,
+                path=path,
+                json=json,
+                content=content,
+                files=files,
+                data=data,
+                params=params,
+                headers=headers,
+                timeout_s=timeout_s,
+            )
+
+    async def _post(
+        self,
+        endpoint: ModelEndpoint,
+        *,
+        path: str,
+        json: Any | None,
+        content: bytes | None,
+        files: Mapping[str, Any] | None,
+        data: Mapping[str, Any] | None,
+        params: Mapping[str, Any] | None,
+        headers: Mapping[str, str] | None,
+        timeout_s: float | None,
+    ) -> httpx.Response:
         url = endpoint.url + path
         all_headers = {**auth_headers(endpoint), **(headers or {})}
         timeout = httpx.USE_CLIENT_DEFAULT if timeout_s is None else timeout_s
@@ -144,6 +203,22 @@ class ModelHttp:
         the server learns it should stop generating. Not retried.
         """
         url = endpoint.url + path
+        with self._track(endpoint):
+            # aclosing: an early stop closes the connection now, not when garbage-collected.
+            async with contextlib.aclosing(
+                self._stream(endpoint, url, json, params, chunk_size)
+            ) as chunks:
+                async for chunk in chunks:
+                    yield chunk
+
+    async def _stream(
+        self,
+        endpoint: ModelEndpoint,
+        url: str,
+        json: Any | None,
+        params: Mapping[str, Any] | None,
+        chunk_size: int | None,
+    ) -> AsyncIterator[bytes]:
         try:
             async with self._client.stream(
                 "POST", url, json=json, params=params, headers=auth_headers(endpoint)
@@ -160,18 +235,22 @@ class ModelHttp:
         except httpx.HTTPError as e:
             raise AdapterError(f"{endpoint.name}: streaming from {url} failed: {e!r}") from e
 
-    async def wake(self, endpoint: ModelEndpoint, *, timeout_s: float) -> float | None:
+    async def wake(
+        self, endpoint: ModelEndpoint, *, timeout_s: float, quiet: bool = False
+    ) -> float | None:
         """GET the endpoint to start a scaled-to-zero container; seconds taken or None.
 
         Sends the endpoint's proxy token: without it Modal rejects the request at the
         proxy and the container never starts. Any HTTP response (even 404/405) from the
-        app means it is up; 401/403 means the token is wrong.
+        app means it is up; 401/403 means the token is wrong. ``quiet`` logs success at
+        debug level (keep-warm pings repeat every few seconds).
         """
         start = time.monotonic()
         try:
-            response = await self._client.get(
-                endpoint.url, headers=auth_headers(endpoint), timeout=timeout_s
-            )
+            with self._track(endpoint):
+                response = await self._client.get(
+                    endpoint.url, headers=auth_headers(endpoint), timeout=timeout_s
+                )
         except httpx.HTTPError as e:
             logger.warning("%s: wake-up request to %s failed: %r", endpoint.name, endpoint.url, e)
             return None
@@ -183,5 +262,10 @@ class ModelHttp:
             )
             return None
         elapsed = time.monotonic() - start
-        logger.info("%s: awake after %.1f s", endpoint.name, elapsed)
+        logger.log(
+            logging.DEBUG if quiet else logging.INFO,
+            "%s: awake after %.1f s",
+            endpoint.name,
+            elapsed,
+        )
         return elapsed
