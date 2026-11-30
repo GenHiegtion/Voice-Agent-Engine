@@ -72,3 +72,24 @@ class Warmer:
         for task in list(self._tasks):
             task.cancel()
         await asyncio.gather(*self._tasks, return_exceptions=True)
+
+
+# Idle endpoints are checked this many times per interval, so the longest gap between
+# two requests to an endpoint is about 1.5 intervals.
+KEEP_WARM_CHECKS_PER_INTERVAL = 2
+
+
+async def keep_warm(
+    http: ModelHttp, endpoints: list[ModelEndpoint], *, interval_s: float, timeout_s: float
+) -> None:
+    """Ping every endpoint idle for ``interval_s`` until cancelled (run during a lesson).
+
+    A busy endpoint is skipped: with one request per container, a ping arriving during
+    synthesis could make Modal start a second container. Several sessions share the
+    idle check (it lives in ``ModelHttp``), so they do not ping the same endpoint twice.
+    """
+    while True:
+        await asyncio.sleep(interval_s / KEEP_WARM_CHECKS_PER_INTERVAL)
+        idle = [ep for ep in endpoints if http.idle_s(ep) >= interval_s]
+        if idle:
+            await asyncio.gather(*(http.wake(ep, timeout_s=timeout_s, quiet=True) for ep in idle))

@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from functools import lru_cache
+from pathlib import Path
 
 from pydantic import SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -76,10 +77,10 @@ class Settings(BaseSettings):
     # Model servers on Modal: one multilingual model per feature, each a full
     # web-endpoint URL, possibly in a different Modal workspace with its own proxy auth
     # token (needed when the endpoint uses requires_proxy_auth=True), and/or the
-    # server's own API key (VA_<NAME>_API_KEY, sent as X-API-Key; Audio-Engine checks
+    # server's own API key (VA_<NAME>_API_KEY, sent as X-API-Key; the STT server checks
     # one). URLs are base URLs; clients add the path. An empty URL means "use the fake
-    # client". STT and pronunciation are Audio-Engine (POST /stt, /assess); TTS is
-    # Multilingual-Voice-Engine (POST /v1/audio/speech).
+    # client". STT and pronunciation: POST /stt, /assess. TTS: a voice-cloning service,
+    # POST /clone with the teacher's reference clip in every request.
     stt_url: str | None = None
     stt_modal_key: SecretStr | None = None
     stt_modal_secret: SecretStr | None = None
@@ -98,15 +99,21 @@ class Settings(BaseSettings):
     # Wake Modal containers (and a self-hosted LLM gateway) when a new session starts,
     # so cold starts overlap with connection setup and the greeting.
     warmup_on_offer: bool = True
-    warmup_timeout_s: float = 90.0
+    # A cold TTS container (model load on a GPU) takes about 100 s to answer.
+    warmup_timeout_s: float = 180.0
     warmup_min_interval_s: float = 30.0
+    # While a lesson runs, ping each Modal endpoint that has been idle this long, so its
+    # container is not scaled down while the learner thinks (0 = off). Must stay below
+    # the endpoint's scale-down window (30 s for the TTS service).
+    keep_warm_interval_s: float = 15.0
 
     # Audio
-    # Must equal what the TTS server produces: Multilingual-Voice-Engine (VoxCPM2) is 48000.
-    tts_sample_rate: int = 24000
-    # Voice description sent to the TTS server per language (None = its default voice).
-    tts_voice_vi: str | None = None
-    tts_voice_en: str | None = None
+    # Must equal what the TTS server produces: the voice-cloning service streams 48000.
+    tts_sample_rate: int = 48000
+    # Default teacher voice, used when a lesson brings none: a reference clip (1–30 s,
+    # any format ffmpeg reads) and, optionally, the words spoken in it.
+    tts_ref_audio: Path | None = None
+    tts_ref_text: str | None = None
     slow_speech_rate: float = 0.75
 
     # Turn taking
