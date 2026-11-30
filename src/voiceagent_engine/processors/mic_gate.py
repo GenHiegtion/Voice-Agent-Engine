@@ -22,7 +22,7 @@ from voiceagent_engine.session.turn_context import InputMode, TurnContext
 logger = logging.getLogger(__name__)
 
 LOCK_REASON_GREETING = "greeting"
-LOCK_REASON_TEACHER_SPEAKING = "teacher_speaking"
+LOCK_REASON_BOT_SPEAKING = "bot_speaking"
 UNLOCK_REASON = "your_turn"
 
 
@@ -34,7 +34,7 @@ class MicGate(FrameProcessor):
       ``ExternalUserTurnStrategies`` resolves (and interrupts the bot on).
       Audio keeps flowing while unlocked so the STT's 1 s rolling buffer gives a
       pre-roll; after release we wait ``ptt_tail_s`` so the last sound is kept.
-    - Lock: drops learner audio while the teacher speaks during the greeting, and
+    - Lock: drops learner audio while the bot speaks during the greeting, and
       during practice when ``turn.practice_lock`` is on. Unlocks after the bot has
       been silent for ``unlock_debounce_s`` (so short gaps between sentences don't
       reopen the mic). Locking here, before STT, means echo never reaches STT or
@@ -101,7 +101,7 @@ class MicGate(FrameProcessor):
         self._bot_speaking = True
         await self._cancel_unlock()
         if self._turn.practice_lock and not self._locked:
-            await self._set_locked(True, LOCK_REASON_TEACHER_SPEAKING)
+            await self._set_locked(True, LOCK_REASON_BOT_SPEAKING)
 
     async def _on_bot_stopped_speaking(self) -> None:
         self._bot_speaking = False

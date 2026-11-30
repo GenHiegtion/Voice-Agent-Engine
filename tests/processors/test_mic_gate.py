@@ -73,7 +73,7 @@ async def test_ptt_press_and_release_emit_turn_frames_after_tail() -> None:
     assert not of_type(down, RTVIClientMessageFrame)
 
 
-async def test_practice_lock_drops_audio_and_ignores_ptt_while_teacher_speaks() -> None:
+async def test_practice_lock_drops_audio_and_ignores_ptt_while_bot_speaks() -> None:
     turn = TurnContext(practice_lock=True)
     down, _ = await run_test(
         gate(turn),
@@ -81,11 +81,11 @@ async def test_practice_lock_drops_audio_and_ignores_ptt_while_teacher_speaks() 
     )
     assert not of_type(down, InputAudioRawFrame)
     assert not of_type(down, VADUserStartedSpeakingFrame)
-    # unlocked after greeting, locked when teacher speaks, reminded on the ignored press
+    # unlocked after greeting, locked when bot speaks, reminded on the ignored press
     assert mic_states(down) == [False, True, True]
 
 
-async def test_without_practice_lock_teacher_speech_does_not_lock() -> None:
+async def test_without_practice_lock_bot_speech_does_not_lock() -> None:
     down, _ = await run_test(
         gate(), frames_to_send=[*greeting(), BotStartedSpeakingFrame(), audio()]
     )

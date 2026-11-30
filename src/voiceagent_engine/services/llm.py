@@ -1,4 +1,4 @@
-"""LLM service for the Teacher persona: Gemini by default, via its OpenAI-compatible API.
+"""LLM service for the voice agent, over an OpenAI-compatible gateway.
 
 Any endpoint works if it is OpenAI-compatible and supports tool calling (Pipecat
 Flows). The retry on timeout covers a slow first request (the OpenAI client also
@@ -11,8 +11,8 @@ from pipecat.services.openai.llm import OpenAILLMService
 
 from voiceagent_engine.config.settings import ConfigError, Settings
 
-# Gemini rejects a request whose messages are all system/developer instructions
-# ("contents is not specified"), which is exactly the greeting turn of a lesson.
+# Some model APIs reject a request whose messages are all system/developer
+# instructions, which is exactly the greeting turn of a lesson.
 SESSION_START_USER_MESSAGE = "(The learner has joined.)"
 CONVERSATION_ROLES = frozenset({"user", "assistant", "tool"})
 
@@ -31,7 +31,7 @@ def _role(message: Any) -> str | None:
 class ToolCallIndexFixer:
     """Wrap a chat-completion stream and fill in missing ``tool_calls[].index``.
 
-    Gemini's OpenAI-compatible stream sends each tool call whole but with
+    Some OpenAI-compatible streams send each tool call whole but with
     ``index=None``; Pipecat compares the index to a counter starting at 0, so it
     would record an extra call with an empty name and the next request fails (400).
     A new tool call id starts the next index; fragments without an id keep it.
@@ -65,8 +65,8 @@ class ToolCallIndexFixer:
         await self._stream.close()
 
 
-class TeacherLLMService(OpenAILLMService):
-    """OpenAILLMService that keeps every request and stream acceptable to Gemini."""
+class AgentLLMService(OpenAILLMService):
+    """OpenAILLMService that tolerates stricter or looser OpenAI-compatible servers."""
 
     async def get_chat_completions(self, context: Any) -> Any:
         """Stream completions with tool-call indexes filled in."""
@@ -85,8 +85,8 @@ def create_llm(settings: Settings) -> OpenAILLMService:
     if not settings.llm_base_url:
         raise ConfigError("VA_LLM_BASE_URL is empty; the LLM endpoint is required")
     if settings.llm_api_key is None:
-        raise ConfigError("VA_LLM_API_KEY is not set (the Gemini API key)")
-    return TeacherLLMService(
+        raise ConfigError("VA_LLM_API_KEY is not set (the LLM gateway's key)")
+    return AgentLLMService(
         model=settings.llm_model,
         api_key=settings.llm_api_key.get_secret_value(),
         base_url=settings.llm_base_url,

@@ -1,7 +1,7 @@
 [project]
 name = "voiceagent-engine"
 version = "0.1.0"
-description = "Realtime Pipecat module for the bilingual AI English teacher"
+description = "Realtime Pipecat module: bilingual (Vietnamese-English) STT-LLM-TTS voice pipeline"
 readme = "README.md"
 authors = [
     { name = "GenHiegtion", email = "hiengt205716@gmail.com" }

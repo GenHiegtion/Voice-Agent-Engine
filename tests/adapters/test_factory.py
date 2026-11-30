@@ -6,19 +6,19 @@ from voiceagent_engine.adapters.factory import build_clients, check_config
 from voiceagent_engine.adapters.fakes import FakePronClient, FakeSttClient, FakeTtsClient
 from voiceagent_engine.adapters.http import ModelHttp
 from voiceagent_engine.adapters.model_clients import (
-    AudioEnginePronClient,
-    AudioEngineSttClient,
+    HttpPronClient,
+    HttpSttClient,
     VoiceCloneTtsClient,
 )
 from voiceagent_engine.config.settings import ConfigError, Settings
-from voiceagent_engine.core.models import Lang, TeacherVoice
+from voiceagent_engine.core.models import Lang, VoiceProfile
 
 TTS_URL = "https://b--tts.modal.run"
 
 
 @pytest.fixture
 def ref_clip(tmp_path: Path) -> Path:
-    path = tmp_path / "teacher.mp3"
+    path = tmp_path / "voice.mp3"
     path.write_bytes(b"ID3 fake clip")
     return path
 
@@ -40,18 +40,18 @@ def test_build_clients_with_urls_uses_real_clients(ref_clip: Path) -> None:
         tts_ref_audio=ref_clip,
     )
     clients = build_clients(config, ModelHttp.from_settings(config))
-    assert isinstance(clients.stt, AudioEngineSttClient)
-    assert isinstance(clients.pron, AudioEnginePronClient)
+    assert isinstance(clients.stt, HttpSttClient)
+    assert isinstance(clients.pron, HttpPronClient)
     assert isinstance(clients.tts, VoiceCloneTtsClient)
 
 
-def test_build_clients_prefers_the_lesson_teacher_voice(ref_clip: Path) -> None:
+def test_build_clients_prefers_the_lesson_voice(ref_clip: Path) -> None:
     config = Settings(_env_file=None, tts_url=TTS_URL, tts_ref_audio=ref_clip)
-    teacher = TeacherVoice("dGVhY2hlcg==", "Hello class")
-    clients = build_clients(config, ModelHttp.from_settings(config), voice=teacher)
+    lesson_voice = VoiceProfile("Y3VzdG9t", "Hello there")
+    clients = build_clients(config, ModelHttp.from_settings(config), voice=lesson_voice)
     assert isinstance(clients.tts, VoiceCloneTtsClient)
     body = clients.tts.request_body("Hi", Lang.EN, 1.0)
-    assert (body["ref_audio_base64"], body["prompt_text"]) == ("dGVhY2hlcg==", "Hello class")
+    assert (body["ref_audio_base64"], body["prompt_text"]) == ("Y3VzdG9t", "Hello there")
 
 
 def test_check_config_tts_rate_must_match_server(ref_clip: Path) -> None:

@@ -5,19 +5,19 @@ from pydantic import SecretStr
 
 from voiceagent_engine.config.settings import ModelEndpoint
 from voiceagent_engine.core.models import Lang
-from voiceagent_engine.services.streaming_stt import AudioEngineStreamingSTTService, stream_url
+from voiceagent_engine.services.streaming_stt import StreamingSTTService, stream_url
 
-EP = ModelEndpoint("stt", "https://a--audio-engine-web.modal.run", api_key=SecretStr("k"))
+EP = ModelEndpoint("stt", "https://a--speech-web.modal.run", api_key=SecretStr("k"))
 
 
 def test_stream_url() -> None:
-    assert stream_url(EP, Lang.EN) == "wss://a--audio-engine-web.modal.run/stt/stream?language=en"
+    assert stream_url(EP, Lang.EN) == "wss://a--speech-web.modal.run/stt/stream?language=en"
     local = ModelEndpoint("stt", "http://localhost:8000")
     assert stream_url(local, None) == "ws://localhost:8000/stt/stream?language=auto"
 
 
 async def test_events_become_interim_and_final_frames(monkeypatch) -> None:
-    service = AudioEngineStreamingSTTService(endpoint=EP, language=Lang.EN)
+    service = StreamingSTTService(endpoint=EP, language=Lang.EN)
     pushed = []
 
     async def capture(frame, direction=None):

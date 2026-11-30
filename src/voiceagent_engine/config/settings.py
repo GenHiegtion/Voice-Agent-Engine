@@ -32,8 +32,6 @@ class ModelEndpoint:
     api_key: SecretStr | None = None  # sent as X-API-Key (servers with their own key check)
 
 
-GEMINI_OPENAI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
-
 # Service names, also used as env-var prefixes: VA_<NAME>_URL, VA_<NAME>_MODAL_KEY, ...
 MODAL_SERVICES = ("stt", "pron", "tts")
 
@@ -52,7 +50,7 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     max_sessions: int = 4
     # Origins allowed to call /start and /api/offer from a browser (comma-separated, or *).
-    # The web app runs on another domain (Render), so set it to that origin in production.
+    # A web client on another domain: set this to its origin in production.
     cors_origins: str = "*"
 
     # Daily (hosted WebRTC): POST /start creates a room, the bot and the browser join it.
@@ -64,13 +62,12 @@ class Settings(BaseSettings):
     # End a session whose client has not connected after this long (frees the slot).
     client_join_timeout_s: float = 60.0
 
-    # LLM: Gemini through its OpenAI-compatible endpoint (streaming + tool calling,
-    # which Pipecat Flows needs). VA_LLM_API_KEY is the Gemini API key. Any other
-    # OpenAI-compatible gateway works too (set VA_LLM_BASE_URL and VA_LLM_MODEL).
-    llm_base_url: str | None = GEMINI_OPENAI_BASE_URL
+    # LLM gateway (the LLM module on Railway): OpenAI-compatible, with streaming and
+    # tool calling, which Pipecat Flows needs. Use the public *.up.railway.app domain:
+    # a sleeping Railway service is not woken by private-network traffic.
+    llm_base_url: str | None = None
     llm_api_key: SecretStr | None = None
-    # Flash-Lite answers in about a second; full Flash is much slower on a free key.
-    llm_model: str = "gemini-flash-lite-latest"
+    llm_model: str = "default"
     llm_request_timeout_s: float = 10.0
     llm_retry_on_timeout: bool = True
 
@@ -80,7 +77,7 @@ class Settings(BaseSettings):
     # server's own API key (VA_<NAME>_API_KEY, sent as X-API-Key; the STT server checks
     # one). URLs are base URLs; clients add the path. An empty URL means "use the fake
     # client". STT and pronunciation: POST /stt, /assess. TTS: a voice-cloning service,
-    # POST /clone with the teacher's reference clip in every request.
+    # POST /clone with a reference voice clip in every request.
     stt_url: str | None = None
     stt_modal_key: SecretStr | None = None
     stt_modal_secret: SecretStr | None = None
@@ -96,7 +93,7 @@ class Settings(BaseSettings):
     model_connect_timeout_s: float = 5.0
     model_request_timeout_s: float = 15.0
 
-    # Wake Modal containers (and a self-hosted LLM gateway) when a new session starts,
+    # Wake Modal containers and the LLM gateway when a new session starts,
     # so cold starts overlap with connection setup and the greeting.
     warmup_on_offer: bool = True
     # A cold TTS container (model load on a GPU) takes about 100 s to answer.
@@ -110,7 +107,7 @@ class Settings(BaseSettings):
     # Audio
     # Must equal what the TTS server produces: the voice-cloning service streams 48000.
     tts_sample_rate: int = 48000
-    # Default teacher voice, used when a lesson brings none: a reference clip (1–30 s,
+    # Default voice, used when a lesson brings none: a reference clip (1–30 s,
     # any format ffmpeg reads) and, optionally, the words spoken in it.
     tts_ref_audio: Path | None = None
     tts_ref_text: str | None = None
@@ -121,7 +118,7 @@ class Settings(BaseSettings):
     ptt_tail_s: float = 0.25
     # VAD mode: silence that ends a speech segment (each segment is one STT call).
     vad_stop_secs: float = 0.8
-    # Listen-only sessions (web chatbot mic) stream to Audio-Engine's WS /stt/stream for
+    # Listen-only sessions (dictation) stream to the speech service's WS /stt/stream for
     # live partials; false = one POST /stt per VAD segment. Lessons always use segments.
     stt_stream: bool = True
     mic_unlock_debounce_s: float = 0.3
@@ -159,11 +156,8 @@ class Settings(BaseSettings):
         return [ep for name in MODAL_SERVICES if (ep := self.model_endpoint(name))]
 
     def llm_endpoint(self) -> ModelEndpoint | None:
-        """A self-hosted LLM gateway as an endpoint (used for wake-ups), if configured.
-
-        None for Google's API: it never sleeps, and an unauthenticated GET only errors.
-        """
-        if not self.llm_base_url or "googleapis.com" in self.llm_base_url:
+        """The LLM gateway as an endpoint (used for wake-ups), if configured."""
+        if not self.llm_base_url:
             return None
         return ModelEndpoint(name="llm", url=self.llm_base_url)
 

@@ -18,7 +18,7 @@ class ClientMessageType(StrEnum):
 
 
 class SubtitleEvent(BaseModel):
-    """A sentence of teacher speech, coloured by language on the client."""
+    """A sentence of bot speech, coloured by language on the client."""
 
     type: Literal["subtitle"] = "subtitle"
     segment_id: int

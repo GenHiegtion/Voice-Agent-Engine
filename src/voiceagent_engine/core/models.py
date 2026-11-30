@@ -23,8 +23,8 @@ SLOW_SUFFIX = "_slow"
 
 
 @dataclass(frozen=True)
-class TeacherVoice:
-    """A teacher's voice for voice-cloning TTS: a reference clip and, optionally, its transcript.
+class VoiceProfile:
+    """A voice for voice-cloning TTS: a reference clip and, optionally, its transcript.
 
     ``ref_audio_base64`` is the clip file (any common audio format, 1–30 s) in Base64.
     ``prompt_text`` is what is said in the clip; it helps the model match the voice.
@@ -86,7 +86,7 @@ class RecognitionResult:
 
 @dataclass(frozen=True)
 class Segment:
-    """A piece of teacher speech in a single language."""
+    """A piece of bot speech in a single language."""
 
     text: str
     lang: Lang

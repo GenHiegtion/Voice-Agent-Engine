@@ -1,1 +1,1 @@
-"""Realtime voice module (Pipecat) for the bilingual AI English teacher."""
+"""Realtime bilingual (Vietnamese-English) voice pipeline module built on Pipecat."""

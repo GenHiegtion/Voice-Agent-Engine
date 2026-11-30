@@ -11,14 +11,14 @@ from pydantic import SecretStr
 from voiceagent_engine.adapters.base import AdapterError
 from voiceagent_engine.adapters.http import ModelHttp
 from voiceagent_engine.adapters.model_clients import (
-    AudioEnginePronClient,
-    AudioEngineSttClient,
+    HttpPronClient,
+    HttpSttClient,
     VoiceCloneTtsClient,
     parse_assess,
     parse_stt,
 )
 from voiceagent_engine.config.settings import ModelEndpoint, Settings
-from voiceagent_engine.core.models import Lang, TeacherVoice
+from voiceagent_engine.core.models import Lang, VoiceProfile
 
 AUDIO = ModelEndpoint("stt", "https://a--stt.modal.run", api_key=SecretStr("k1"))
 TTS = ModelEndpoint("tts", "https://b--tts.modal.run")
@@ -51,7 +51,7 @@ TRANSCRIPT = {
 
 async def test_stt_posts_wav_with_language_and_api_key() -> None:
     http, seen = make_http(lambda r: httpx.Response(200, json=TRANSCRIPT))
-    result = await AudioEngineSttClient(http, AUDIO).transcribe(b"RIFF....", language=Lang.EN)
+    result = await HttpSttClient(http, AUDIO).transcribe(b"RIFF....", language=Lang.EN)
     req = seen[0]
     assert req.url.path == "/stt"
     assert req.url.params["language"] == "en"
@@ -65,7 +65,7 @@ async def test_stt_posts_wav_with_language_and_api_key() -> None:
 
 async def test_stt_without_language_asks_for_auto() -> None:
     http, seen = make_http(lambda r: httpx.Response(200, json={**TRANSCRIPT, "language": "vi"}))
-    result = await AudioEngineSttClient(http, AUDIO).transcribe(b"RIFF....")
+    result = await HttpSttClient(http, AUDIO).transcribe(b"RIFF....")
     assert seen[0].url.params["language"] == "auto"
     assert result.lang == "vi"
 
@@ -83,7 +83,7 @@ def test_parse_stt_empty() -> None:
 async def test_stt_server_error_is_adapter_error() -> None:
     http, _ = make_http(lambda r: httpx.Response(401, json={"detail": "Missing or wrong API key"}))
     with pytest.raises(AdapterError, match="HTTP 401"):
-        await AudioEngineSttClient(http, AUDIO).transcribe(b"RIFF")
+        await HttpSttClient(http, AUDIO).transcribe(b"RIFF")
 
 
 async def test_assess_sends_target_and_maps_scores() -> None:
@@ -95,7 +95,7 @@ async def test_assess_sends_target_and_maps_scores() -> None:
         ],
     }
     http, seen = make_http(lambda r: httpx.Response(200, json=body))
-    result = await AudioEnginePronClient(http, AUDIO).assess(b"RIFF", reference="coffee please")
+    result = await HttpPronClient(http, AUDIO).assess(b"RIFF", reference="coffee please")
     assert seen[0].url.path == "/assess"
     assert seen[0].url.params["target"] == "coffee please"
     assert result.accuracy == 72
@@ -122,7 +122,7 @@ def test_parse_assess_older_server_without_word_scores() -> None:
     ]
 
 
-VOICE = TeacherVoice(ref_audio_base64="Y2xpcA==", prompt_text="Hello, I am your teacher.")
+VOICE = VoiceProfile(ref_audio_base64="Y2xpcA==", prompt_text="Hello, this is my voice.")
 
 
 def ndjson(*messages: dict[str, object]) -> bytes:
@@ -137,7 +137,7 @@ META = {"type": "meta", "sample_rate": 48000, "channels": 1, "format": "pcm_s16l
 DONE = {"type": "done", "total_chunks": 2, "metrics": {}}
 
 
-async def test_tts_streams_ndjson_audio_in_the_teacher_voice() -> None:
+async def test_tts_streams_ndjson_audio_in_the_reference_voice() -> None:
     body = ndjson(META, audio(b"\x01\x02"), audio(b"\x03\x04\x05\x06", 1), DONE)
     http, seen = make_http(lambda r: httpx.Response(200, content=body))
     client = VoiceCloneTtsClient(http, TTS, voice=VOICE)
@@ -146,7 +146,7 @@ async def test_tts_streams_ndjson_audio_in_the_teacher_voice() -> None:
     assert json.loads(seen[0].content) == {
         "text": "Xin chào",
         "ref_audio_base64": "Y2xpcA==",
-        "prompt_text": "Hello, I am your teacher.",
+        "prompt_text": "Hello, this is my voice.",
         "language": "vi",
         "stream": True,
     }
@@ -161,14 +161,14 @@ async def test_tts_parses_lines_split_across_network_chunks() -> None:
             yield body[start : start + 7]
 
     http, _ = make_http(lambda r: httpx.Response(200, content=trickle()))
-    client = VoiceCloneTtsClient(http, TTS, voice=TeacherVoice("Y2xpcA=="))
+    client = VoiceCloneTtsClient(http, TTS, voice=VoiceProfile("Y2xpcA=="))
     chunks = [c async for c in client.stream("Hello", lang=Lang.EN)]
     assert b"".join(chunks) == b"\x01\x02\x03\x04"
 
 
 def test_tts_body_without_transcript_or_speed() -> None:
     http, _ = make_http(lambda r: httpx.Response(200))
-    body = VoiceCloneTtsClient(http, TTS, voice=TeacherVoice("Y2xpcA==")).request_body(
+    body = VoiceCloneTtsClient(http, TTS, voice=VoiceProfile("Y2xpcA==")).request_body(
         "Hello", Lang.EN, 1.0
     )
     assert "prompt_text" not in body

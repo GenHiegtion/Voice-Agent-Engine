@@ -1,7 +1,7 @@
 """Listen-only STT: transcribe each speech segment and send it to the client.
 
-Used by the web app's chatbot assistant (``mode: "stt"``): the bot only hears the
-learner and returns what it heard; the assistant's answer comes from the main API.
+For clients that only need dictation (``mode: "stt"``): the bot only hears the
+user and returns what it heard; any answer is up to the host application.
 """
 
 import logging

@@ -35,7 +35,7 @@ from voiceagent_engine.services.llm import create_llm
 logger = logging.getLogger(__name__)
 
 SessionRunner = Callable[[BaseTransport, Settings, ModelHttp], Awaitable[None]]
-# Listen-only session (web chatbot mic, request mode "stt"): also gets the STT language.
+# Listen-only session (dictation, request mode "stt"): also gets the STT language.
 ListenRunner = Callable[[BaseTransport, Settings, ModelHttp, Lang | None], Awaitable[None]]
 
 

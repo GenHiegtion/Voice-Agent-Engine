@@ -1,4 +1,4 @@
-"""Streaming STT over Audio-Engine's ``WS /stt/stream`` (Whisper, live partials).
+"""Streaming STT over the speech service's ``WS /stt/stream`` (Whisper, live partials).
 
 Audio goes out as 16 kHz mono PCM16 in ~100 ms frames; the server sends ``partial``
 events while the person talks and one ``final`` per sentence after its own 0.6 s
@@ -40,8 +40,8 @@ def stream_url(endpoint: ModelEndpoint, language: Lang | None) -> str:
     return f"{base}{STREAM_PATH}?language={language.value if language else 'auto'}"
 
 
-class AudioEngineStreamingSTTService(WebsocketSTTService):
-    """Live transcription through Audio-Engine's streaming endpoint."""
+class StreamingSTTService(WebsocketSTTService):
+    """Live transcription through the speech service's streaming endpoint."""
 
     def __init__(self, *, endpoint: ModelEndpoint, language: Lang | None, **kwargs: Any) -> None:
         """``language=None`` lets the server detect the language."""
@@ -56,7 +56,7 @@ class AudioEngineStreamingSTTService(WebsocketSTTService):
         """Connect once the pipeline's input sample rate is known."""
         await super().start(frame)
         if self.sample_rate != SAMPLE_RATE:
-            logger.warning("Audio-Engine streams 16 kHz but input is %d Hz", self.sample_rate)
+            logger.warning("STT stream expects 16 kHz but input is %d Hz", self.sample_rate)
         await self._connect()
 
     async def run_stt(self, audio: bytes) -> AsyncGenerator[Frame | None, None]:
@@ -67,7 +67,7 @@ class AudioEngineStreamingSTTService(WebsocketSTTService):
             try:
                 await self._websocket.send(data)
             except Exception as e:  # the receive loop reconnects
-                logger.warning("Audio-Engine stream send failed: %s", e)
+                logger.warning("STT stream send failed: %s", e)
         yield None
 
     def _is_open(self) -> bool:
@@ -96,10 +96,10 @@ class AudioEngineStreamingSTTService(WebsocketSTTService):
                 # A cold Modal container can take tens of seconds to accept.
                 open_timeout=60,
             )
-            logger.info("Connected to Audio-Engine stream (%s)", self._language or "auto")
+            logger.info("Connected to STT stream (%s)", self._language or "auto")
         except Exception as e:
             self._websocket = None
-            await self.push_error(error_msg=f"Cannot open Audio-Engine stream: {e}", exception=e)
+            await self.push_error(error_msg=f"Cannot open STT stream: {e}", exception=e)
 
     async def _disconnect_websocket(self) -> None:
         try:
@@ -108,14 +108,14 @@ class AudioEngineStreamingSTTService(WebsocketSTTService):
             if self._websocket:
                 await self._websocket.close()
         except Exception as e:
-            logger.debug("Closing Audio-Engine stream: %s", e)
+            logger.debug("Closing STT stream: %s", e)
         finally:
             self._websocket = None
             self._buffer = bytearray()
 
     async def _receive_messages(self) -> None:
         if self._websocket is None:
-            raise ConnectionError("Audio-Engine stream is not connected")
+            raise ConnectionError("STT stream is not connected")
         async for message in self._websocket:
             await self.handle_event(json.loads(message))
 
@@ -141,9 +141,9 @@ class AudioEngineStreamingSTTService(WebsocketSTTService):
                 )
             )
         elif kind == "error":
-            logger.warning("Audio-Engine stream error: %s", event.get("message"))
+            logger.warning("STT stream error: %s", event.get("message"))
         elif kind == "ready":
-            logger.debug("Audio-Engine stream ready: %s", event.get("engine"))
+            logger.debug("STT stream ready: %s", event.get("engine"))
 
     def _lang(self) -> Any:
         return to_language(self._language.value) if self._language else None

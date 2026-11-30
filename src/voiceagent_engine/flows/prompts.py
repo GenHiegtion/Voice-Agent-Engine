@@ -1,9 +1,9 @@
-"""Teacher prompts (v1). Versioned here so format-error rates can be tracked per version."""
+"""Lesson prompts (v1). Versioned here so format-error rates can be tracked per version."""
 
 from voiceagent_engine.session.lesson import Phase
 from voiceagent_engine.session.turn_context import ViLevel
 
-PROMPT_VERSION = "teacher-v1"
+PROMPT_VERSION = "lesson-v1"
 
 VI_LEVEL_RULES = {
     ViLevel.MANY: "Explain mostly in Vietnamese; English only for model sentences and key words.",
@@ -12,7 +12,7 @@ VI_LEVEL_RULES = {
     ViLevel.NONE: "Speak only simple English.",
 }
 
-TEACHER_ROLE = """\
+ROLE_PROMPT = """\
 You are a warm, patient English teacher for Vietnamese adult learners \
 (level {learner_level}). Address the learner as "em" and yourself as "cô".
 
@@ -68,4 +68,4 @@ FORCE_NEXT_ITEM = (
 
 def role_message(*, learner_level: str, vi_level: ViLevel) -> str:
     """Persona and format rules shared by every node."""
-    return TEACHER_ROLE.format(learner_level=learner_level, vi_level_rule=VI_LEVEL_RULES[vi_level])
+    return ROLE_PROMPT.format(learner_level=learner_level, vi_level_rule=VI_LEVEL_RULES[vi_level])
