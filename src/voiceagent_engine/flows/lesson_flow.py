@@ -1,4 +1,4 @@
-"""Lesson flow: builds Pipecat Flows nodes from lesson steps and runs the teacher's tools.
+"""Lesson flow: builds Pipecat Flows nodes from lesson steps and runs the lesson tools.
 
 Principle: the LLM *asks* to move on (next_step); code decides using TurnContext and
 the step's criteria; when attempts run out and the LLM does not ask, code moves on.

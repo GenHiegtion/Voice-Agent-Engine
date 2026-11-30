@@ -1,17 +1,18 @@
 # VoiceAgent Engine
 
-Realtime voice module for a bilingual (Vietnamese–English) AI English teacher, built on
-[Pipecat](https://github.com/pipecat-ai/pipecat) 1.14.
+Realtime voice module that joins STT, LLM and TTS into one bilingual (Vietnamese–English)
+voice pipeline, built on [Pipecat](https://github.com/pipecat-ai/pipecat) 1.14. It plugs into
+a host application; the conversation logic shipped today is a language lesson.
 
 The module sits between the learner's browser and the team's model servers. It:
 
 - streams audio both ways with the browser over WebRTC (echo cancellation, Opus, barge-in): through a [Daily](https://daily.co) room in production (`POST /start`), or peer-to-peer with SmallWebRTC for local development (`POST /api/offer`);
-- decides when a learner turn starts and ends (push-to-talk by default, VAD optional) and locks the mic while the teacher speaks during practice;
+- decides when a learner turn starts and ends (push-to-talk by default, VAD optional) and locks the mic while the bot speaks during practice;
 - picks the right STT model for what the lesson is waiting for, scores pronunciation in parallel, and notices when the learner switches to Vietnamese;
 - splits the LLM output into `<vi>` / `<en>` segments, speaks each one with the right voice, and sends two-colour subtitles;
 - runs a 5-step lesson (PPP: warm-up, presentation, practice, production, wrap-up) as a state machine with Pipecat Flows, where code (not the LLM) decides when a step is passed.
 
-It does **not** contain any model. STT, pronunciation scoring and TTS are served from [Modal](https://modal.com) web endpoints, and the LLM is Gemini (Google's OpenAI-compatible endpoint). Out of scope: the CMS, the error book / SRS, data storage (everything goes through the main backend's API) and authentication (the module only receives a session token signed by the main backend).
+It does **not** contain any model. STT, pronunciation scoring and TTS are served from [Modal](https://modal.com) web endpoints, and the LLM is reached through an OpenAI-compatible gateway (the LLM module on Railway). Out of scope: the CMS, the error book / SRS, data storage (everything goes through the main backend's API) and authentication (the module only receives a session token signed by the main backend).
 
 ## Status
 
@@ -20,24 +21,24 @@ This is a working skeleton:
 | Part | State |
 | --- | --- |
 | Pipeline, turn taking, mic lock, language routing, lesson flow, HTTP signalling | Implemented and unit-tested |
-| LLM (Gemini) | Real: Gemini by default; any OpenAI-compatible endpoint with **tool calling** (required by Pipecat Flows) works |
-| STT, pronunciation scoring (Audio-Engine), TTS (voice-cloning service) | Real clients in `adapters/model_clients.py`, used when the URL is set; fakes otherwise. Not yet tested against the live servers |
+| LLM | Client implemented: any OpenAI-compatible endpoint with **tool calling** (required by Pipecat Flows). The Railway LLM module is not connected yet |
+| STT, pronunciation scoring (speech service), TTS (voice-cloning service) | Real clients in `adapters/model_clients.py`, used when the URL is set; fakes otherwise. Not yet tested against the live servers |
 | Lesson loading, session token check, per-turn logging, checkpoints, quick-action buttons, `set_vi_level`, Examiner | Not started (see [Roadmap](#roadmap)) |
 
-With the fakes, STT returns an empty transcript and TTS plays a beep whose length follows the sentence (330 Hz for Vietnamese, 440 Hz for English). You can connect a client and hear the teacher's turns, but the learner is not understood yet.
+With the fakes, STT returns an empty transcript and TTS plays a beep whose length follows the sentence (330 Hz for Vietnamese, 440 Hz for English). You can connect a client and hear the bot's turns, but the learner is not understood yet.
 
 ## Requirements
 
 - Python 3.12 (see `.python-version`)
 - [uv](https://docs.astral.sh/uv/) 0.12+
-- A Gemini API key (or another OpenAI-compatible LLM endpoint with tool calling)
+- An OpenAI-compatible LLM endpoint with tool calling, and its API key
 - Optionally, the team's STT / pronunciation / TTS endpoints on Modal
 
 ## Quick start
 
 ```bash
 uv sync                      # create .venv and install locked dependencies
-cp .env.example .env         # then set VA_LLM_API_KEY (Gemini key)
+cp .env.example .env         # then set the VA_LLM_* values
 uv run voiceagent-engine     # serves on http://0.0.0.0:7860
 curl localhost:7860/health   # {"status":"ok","active_sessions":0,"max_sessions":4}
 ```
@@ -58,16 +59,16 @@ All settings are environment variables with the `VA_` prefix, read from the proc
 | `VA_DAILY_ROOM_EXP_HOURS` | `1.0` | Lifetime of each room and its token |
 | `VA_DAILY_ROOM_GEO` | — | Region of the rooms, e.g. `ap-southeast-1` for learners in Vietnam (Daily picks if unset) |
 | `VA_CLIENT_JOIN_TIMEOUT_S` | `60.0` | End a session whose browser has not joined after this long, freeing its slot |
-| `VA_LLM_BASE_URL` | `https://generativelanguage.googleapis.com/v1beta/openai/` | Gemini's OpenAI-compatible endpoint; change only to use another gateway |
-| `VA_LLM_API_KEY` | — (required) | Gemini API key |
-| `VA_LLM_MODEL` | `gemini-flash-lite-latest` | Gemini model; Flash-Lite answers in ~1 s, full Flash is much slower on a free key |
+| `VA_LLM_BASE_URL` | — (required) | OpenAI-compatible base URL of the LLM gateway (on Railway, the public `*.up.railway.app` domain) |
+| `VA_LLM_API_KEY` | — (required) | API key of the gateway |
+| `VA_LLM_MODEL` | `default` | Model name the gateway expects |
 | `VA_LLM_REQUEST_TIMEOUT_S` | `10.0` | Per-request timeout before Pipecat retries |
 | `VA_LLM_RETRY_ON_TIMEOUT` | `true` | Retry once on timeout. Connection errors are retried by the OpenAI client |
-| `VA_STT_URL` | — | Base URL of Audio-Engine; the client calls `POST /stt?language=en\|vi\|auto` |
-| `VA_PRON_URL` | — | Base URL of Audio-Engine (usually the same); the client calls `POST /assess?target=...` |
+| `VA_STT_URL` | — | Base URL of the speech service; the client calls `POST /stt?language=en\|vi\|auto` |
+| `VA_PRON_URL` | — | Base URL of the speech service (usually the same); the client calls `POST /assess?target=...` |
 | `VA_TTS_URL` | — | Base URL of the voice-cloning TTS service; the client calls `POST /clone` (NDJSON-streamed PCM, or a whole WAV for slowed-down segments) |
-| `VA_STT_API_KEY`, `VA_PRON_API_KEY`, `VA_TTS_API_KEY` | — | The server's own API key, sent as `X-API-Key` (Audio-Engine's `API_KEY`) |
-| `VA_TTS_REF_AUDIO` | — | Default teacher voice: path to a reference clip (1–30 s, any format ffmpeg reads, at most 4.5 MB). Required when `VA_TTS_URL` is set; used for lessons that bring no teacher voice of their own |
+| `VA_STT_API_KEY`, `VA_PRON_API_KEY`, `VA_TTS_API_KEY` | — | The server's own API key, sent as `X-API-Key` (for example the speech service's `API_KEY`) |
+| `VA_TTS_REF_AUDIO` | — | Default voice: path to a reference clip (1–30 s, any format ffmpeg reads, at most 4.5 MB). Required when `VA_TTS_URL` is set; used for lessons that bring no voice of their own |
 | `VA_TTS_REF_TEXT` | — | The words spoken in that clip (optional; helps the model match the voice) |
 | `VA_STT_MODAL_KEY` / `VA_STT_MODAL_SECRET`, `VA_PRON_MODAL_KEY` / `VA_PRON_MODAL_SECRET`, `VA_TTS_MODAL_KEY` / `VA_TTS_MODAL_SECRET` | — | Proxy auth token of the Modal workspace that owns each endpoint (each endpoint may be in a different account), sent as `Modal-Key` / `Modal-Secret`. Set both of a pair or neither |
 | `VA_MODEL_CONNECT_TIMEOUT_S` | `5.0` | Connect timeout for Modal requests |
@@ -80,21 +81,21 @@ All settings are environment variables with the `VA_` prefix, read from the proc
 | `VA_SLOW_SPEECH_RATE` | `0.75` | Speed for `<en slow>` segments and the "say it slowly" action |
 | `VA_INPUT_MODE` | `ptt` | `ptt` (push-to-talk) or `vad` (Silero VAD + Smart Turn) |
 | `VA_PTT_TAIL_S` | `0.25` | Audio kept after the talk button is released, so the last sound isn't cut |
-| `VA_MIC_UNLOCK_DEBOUNCE_S` | `0.3` | Silence from the teacher before the mic reopens |
+| `VA_MIC_UNLOCK_DEBOUNCE_S` | `0.3` | Silence from the bot before the mic reopens |
 | `VA_USER_TURN_STOP_TIMEOUT_S` | `8.0` | Max wait for a transcript after the turn ends |
 | `VA_STT_TTFB_TIMEOUT_S` | `6.0` | STT time-to-first-byte timeout (scoring is slower than plain STT) |
 | `VA_PRON_TIMEOUT_S` | `4.0` | Give up on pronunciation scoring after this; the turn continues unscored |
-| `VA_FILLER_DELAY_S` | `0.8` | If scoring takes longer, the teacher says a filler sentence once |
+| `VA_FILLER_DELAY_S` | `0.8` | If scoring takes longer, the bot says a filler sentence once |
 | `VA_FILLER_TEXT` | `Để cô nghe lại nhé.` | The filler sentence (Vietnamese, pre-synthesized in the background at session start) |
 
 ## Connecting the team's services
 
-| Service | Repo | How this module reaches it |
+| Service | Provided by | How this module reaches it |
 | --- | --- | --- |
-| Web app + main API | English-Teacher | Production: `VITE_BOT_URL=https://<bot host>/start` (Daily). Local: `VITE_BOT_URL=http://localhost:7860/api/offer` (SmallWebRTC). It sends no push-to-talk messages, so run with `VA_INPUT_MODE=vad`. Its `requestData` (`level`, `scenario`, `ui_lang`, `pace`) is not read yet (the demo lesson runs) |
-| STT + pronunciation | Audio-Engine | `VA_STT_URL` / `VA_PRON_URL` (+ `VA_*_API_KEY` if its `API_KEY` is set) |
+| Web app + main API | Host application | Production: `VITE_BOT_URL=https://<bot host>/start` (Daily). Local: `VITE_BOT_URL=http://localhost:7860/api/offer` (SmallWebRTC). It sends no push-to-talk messages, so run with `VA_INPUT_MODE=vad`. Its `requestData` (`level`, `scenario`, `ui_lang`, `pace`) is not read yet (the demo lesson runs) |
+| STT + pronunciation | Speech service | `VA_STT_URL` / `VA_PRON_URL` (+ `VA_*_API_KEY` if its `API_KEY` is set) |
 | TTS | Voice-cloning service | `VA_TTS_URL`, `VA_TTS_REF_AUDIO`, `VA_TTS_SAMPLE_RATE=48000`. One request per container: a second simultaneous lesson starts another container |
-| LLM | Gemini | `VA_LLM_API_KEY` = Gemini key; URL and model have Gemini defaults. LLM-Engine (a Python library with its own turn API) is not used by this module |
+| LLM | LLM module (Railway), to be connected | `VA_LLM_BASE_URL`, `VA_LLM_API_KEY`, `VA_LLM_MODEL` |
 
 ## Checks
 
@@ -128,10 +129,10 @@ The worker prepends an `RTVIProcessor` automatically; it exchanges events with t
 
 | Component | File | Role |
 | --- | --- | --- |
-| `MicGate` | `processors/mic_gate.py` | Sits before STT. Turns `ptt_start` / `ptt_end` into the VAD frames `SegmentedSTTService` cuts audio on, plus proposed turn frames that `ExternalUserTurnStrategies` resolves (and interrupts the bot on). Drops learner audio during the greeting, and while the teacher speaks during practice. Sends `mic_state` |
+| `MicGate` | `processors/mic_gate.py` | Sits before STT. Turns `ptt_start` / `ptt_end` into the VAD frames `SegmentedSTTService` cuts audio on, plus proposed turn frames that `ExternalUserTurnStrategies` resolves (and interrupts the bot on). Drops learner audio during the greeting, and while the bot speaks during practice. Sends `mic_state` |
 | `LessonSTTService` | `services/lesson_stt.py` | `SegmentedSTTService` subclass over one multilingual STT model. `OPEN`: one auto-detect call. `REPEAT`: a call forced to English, an auto-detect call and pronunciation scoring, in parallel. `QUESTION`: a verbatim call forced to English and an auto-detect call. Then decides whether the learner actually spoke Vietnamese. Says the filler when scoring is slow |
 | `TranscriptAnnotator` | `processors/transcript_annotator.py` | Rewrites the transcript into a structured line for the LLM, counts scored attempts, sends `assessment` |
-| `LessonFlow` | `flows/lesson_flow.py` | Builds one Flows node per lesson step, implements the teacher's tools, decides when a step is passed, and moves on by itself when attempts run out |
+| `LessonFlow` | `flows/lesson_flow.py` | Builds one Flows node per lesson step, implements the lesson tools, decides when a step is passed, and moves on by itself when attempts run out |
 | `LangTagParser` | `processors/lang_tag_parser.py` | Streaming parser for `<vi>`, `<en>`, `<en slow>` (handles tags split across tokens). Emits one text frame per sentence or closed tag, with the language in `text_type`, and a `subtitle` event |
 | `BilingualTTSService` | `services/bilingual_tts.py` | Speaks each segment through the multilingual TTS model, passing the segment's language (cache first). Re-wraps spoken text in its tag, so the LLM context keeps the format the LLM must produce |
 | `AudioCache` | `services/audio_cache.py` | Pre-synthesized audio for model sentences and the filler, keyed by language + normalized text + speed |
@@ -152,8 +153,8 @@ The worker prepends an `RTVIProcessor` automatically; it exchanges events with t
 ### One practice turn
 
 1. The LLM says a short Vietnamese lead-in and calls `ask_repeat(item_id="s1")`. It never writes the model sentence itself.
-2. The handler looks the sentence up in the lesson, updates `TurnContext`, shows it on the board and has the teacher read it from the cache. The LLM does not run again.
-3. `MicGate` keeps the mic locked until the teacher has been silent for the debounce time, then sends `mic_state: unlocked`.
+2. The handler looks the sentence up in the lesson, updates `TurnContext`, shows it on the board and has the bot read it from the cache. The LLM does not run again.
+3. `MicGate` keeps the mic locked until the bot has been silent for the debounce time, then sends `mic_state: unlocked`.
 4. The learner holds the talk button and speaks. The STT keeps a rolling 1 s buffer as pre-roll; after release `MicGate` waits `VA_PTT_TAIL_S` before ending the turn.
 5. `LessonSTTService` runs an English-forced STT call, an auto-detect STT call and scoring in parallel, with a filler if scoring takes longer than `VA_FILLER_DELAY_S`.
 6. `TranscriptAnnotator` writes the `[REPEAT ...]` line, counts the attempt and sends `assessment`.
@@ -206,7 +207,7 @@ The `/start` and `/api/offer` bodies and answer shapes are fixed by the Pipecat 
 | `board` | `text, ipa, highlights, note` | `show_board`, `ask_repeat` |
 | `assessment` | `target, words[{word, score, error}], accuracy, attempt` | `TranscriptAnnotator` after each scored attempt |
 | `lesson_state` | `phase, step_id, progress` | On session start and every step change |
-| `mic_state` | `locked, reason` (`greeting`, `teacher_speaking`, `your_turn`) | `MicGate`. Disable the talk button while `locked` is true |
+| `mic_state` | `locked, reason` (`greeting`, `bot_speaking`, `your_turn`) | `MicGate`. Disable the talk button while `locked` is true |
 
 Use `subtitle` for captions rather than RTVI's built-in bot-text events: the built-in ones contain the language tags.
 
@@ -225,7 +226,7 @@ Use `subtitle` for captions rather than RTVI's built-in bot-text events: the bui
 │   ├── core/                      pure logic: models, tag_parser, language_detect, criteria, annotation
 │   ├── session/                   turn_context, lesson data model, demo_lesson
 │   ├── adapters/                  base.py (Protocols, AdapterError), http.py (shared Modal transport),
-│   │                              warmup.py (wake-ups, keep-warm), voice.py (teacher voice clips), factory.py (real vs fake per service), fakes.py
+│   │                              warmup.py (wake-ups, keep-warm), voice.py (reference voice clips), factory.py (real vs fake per service), fakes.py
 │   ├── services/                  lesson_stt, bilingual_tts, audio_cache, llm
 │   ├── processors/                mic_gate, lang_tag_parser, transcript_annotator
 │   ├── flows/                     lesson_flow, prompts
@@ -281,7 +282,7 @@ What the pipeline expects from each server:
 
 - **STT:** one multilingual model, one call per complete utterance (WAV, 16-bit mono). Accepts an optional language (`en`, or none for auto-detection) and a `verbatim` option. Returns `text`, detected `lang`, utterance `confidence`, and per-word confidence. If the model cannot be forced to a language, the auto-detect result is used for both calls and one of them can be dropped.
 - **Pronunciation:** returns an overall `accuracy` (0–100) and a per-word `score` with an optional `error` label.
-- **TTS:** one multilingual voice-cloning model. Each request carries the text, its language (`vi` / `en`) and the teacher's reference clip, so one lesson keeps one voice in both languages. It streams PCM16 mono at `VA_TTS_SAMPLE_RATE` and must stop generating when the client disconnects (barge-in cancels the stream). A `speed` other than 1 is only honoured for whole-file requests. Each teacher has their own clip (uploaded by an admin, brought by the lesson as `Lesson.teacher_voice`); `VA_TTS_REF_AUDIO` is the fallback.
+- **TTS:** one multilingual voice-cloning model. Each request carries the text, its language (`vi` / `en`) and a reference voice clip, so one lesson keeps one voice in both languages. It streams PCM16 mono at `VA_TTS_SAMPLE_RATE` and must stop generating when the client disconnects (barge-in cancels the stream). A `speed` other than 1 is only honoured for whole-file requests. A lesson can bring its own clip (uploaded by an admin, as `Lesson.voice`); `VA_TTS_REF_AUDIO` is the fallback.
 
 ### Tests
 
@@ -303,12 +304,11 @@ Pipecat changes its API often. Keep the minor version pinned (`pipecat-ai==1.14.
 - **TTS** must stream audio as it is generated (NDJSON lines, flushed one by one) and stop when the client disconnects.
 - **Keep-warm.** A container is scaled down after a short idle window (30 s for TTS), and the next sentence would wait for a cold start. While a lesson runs, the engine pings each endpoint that has been idle for `VA_KEEP_WARM_INTERVAL_S`. It never pings an endpoint that is busy, since with one request per container a ping during synthesis could start a second container. Containers keep running (and billing) for the whole lesson, then scale down once the last lesson ends.
 
-### LLM (Gemini)
+### LLM gateway
 
-- Default: Gemini's OpenAI-compatible endpoint (`https://generativelanguage.googleapis.com/v1beta/openai/`) with `gemini-flash-lite-latest`. Only `VA_LLM_API_KEY` (the Gemini key) is required.
-- Free keys (Nov 2026): Flash-Lite answers in about 1 s; full Flash can take 25 s or time out; Pro models often return `429`; `gemini-2.5-*` is retired (`404`).
-- Google's API never sleeps, so it is not woken at session start. A self-hosted gateway set in `VA_LLM_BASE_URL` is woken together with the Modal endpoints.
-- Any other gateway must expose the OpenAI Chat Completions API with streaming and tool calling.
+- The gateway must expose the OpenAI Chat Completions API with streaming and tool calling.
+- On Railway, use the public domain: a sleeping service is not woken by `*.railway.internal` traffic.
+- It is woken together with the Modal endpoints when a new session starts (`VA_WARMUP_ON_OFFER`).
 
 ### Hosting this engine
 
@@ -318,7 +318,7 @@ SmallWebRTC (`/api/offer`) is peer-to-peer over UDP, so it is for local developm
 
 ## Roadmap
 
-1. Test the real clients against the live servers; `verbatim` STT; load each teacher's voice clip from the main backend; a browser test page with a push-to-talk button.
+1. Test the real clients against the live servers; `verbatim` STT; load each lesson's voice clip from the main backend; a browser test page with a push-to-talk button.
 2. A full-pipeline test with a scripted LLM, to check that the filler `TTSSpeakFrame` passes the user aggregator and the transcript that follows is not dropped.
 3. Load the lesson session, persona and recent mistakes from the main backend; verify the session token in `request_data`.
 4. `SessionRecorder`: per-turn transcript, scores and per-stage latency to the main backend; checkpoints for reconnecting at the right step.

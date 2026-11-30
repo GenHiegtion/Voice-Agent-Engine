@@ -16,7 +16,7 @@ class InputMode(StrEnum):
 
 
 class ViLevel(StrEnum):
-    """How much Vietnamese the teacher uses."""
+    """How much Vietnamese the bot uses."""
 
     MANY = "many"
     MEDIUM = "medium"

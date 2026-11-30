@@ -1,6 +1,6 @@
 """Real clients for the team's model servers.
 
-- STT and pronunciation: Audio-Engine (``POST /stt``, ``POST /assess``).
+- STT and pronunciation: a speech service (``POST /stt``, ``POST /assess``).
 - TTS: a voice-cloning service (``POST /clone``) that speaks in the voice of a
   reference clip sent with every request: NDJSON-streamed PCM at normal speed, a
   whole WAV when the segment must be slowed down.
@@ -28,7 +28,7 @@ from voiceagent_engine.core.models import (
     Lang,
     PronResult,
     SttResult,
-    TeacherVoice,
+    VoiceProfile,
     WordConfidence,
     WordScore,
 )
@@ -38,7 +38,7 @@ logger = logging.getLogger(__name__)
 STT_PATH = "/stt"
 ASSESS_PATH = "/assess"
 CLONE_PATH = "/clone"
-# Audio-Engine reports per-word probability only for Whisper; Qwen3-ASR gives none.
+# The speech service reports per-word probability only for Whisper; Qwen3-ASR gives none.
 UNKNOWN_WORD_CONFIDENCE = 1.0
 # Sample rate the voice-cloning TTS service produces; it does not resample.
 CLONE_SAMPLE_RATE = 48000
@@ -65,7 +65,7 @@ def _wav_file(audio_wav: bytes) -> dict[str, tuple[str, bytes, str]]:
 
 
 def parse_stt(body: dict[str, Any]) -> SttResult:
-    """Map Audio-Engine's Transcript JSON to SttResult."""
+    """Map the speech service's transcript JSON to SttResult."""
     words = tuple(
         WordConfidence(
             word=str(w.get("word", "")).strip(),
@@ -91,9 +91,9 @@ def parse_stt(body: dict[str, Any]) -> SttResult:
 
 
 def parse_assess(body: dict[str, Any]) -> PronResult:
-    """Map Audio-Engine's /assess JSON to PronResult.
+    """Map the speech service's /assess JSON to PronResult.
 
-    Newer Audio-Engine versions send ``score`` (0–100) and a short ``error`` per word;
+    Newer speech service versions send ``score`` (0–100) and a short ``error`` per word;
     older ones only ``ok`` / ``tip``, so derive a rough score from those.
     """
     words = []
@@ -125,18 +125,18 @@ def wav_to_pcm16(wav_bytes: bytes, *, sample_rate: int, endpoint: ModelEndpoint)
     return frames
 
 
-class AudioEngineSttClient:
-    """SttClient over Audio-Engine ``POST /stt`` (multipart WAV)."""
+class HttpSttClient:
+    """SttClient over the speech service ``POST /stt`` (multipart WAV)."""
 
     def __init__(self, http: ModelHttp, endpoint: ModelEndpoint):
-        """Use ``endpoint`` (Audio-Engine base URL) through the shared transport."""
+        """Use ``endpoint`` (speech service base URL) through the shared transport."""
         self._http = http
         self._endpoint = endpoint
 
     async def transcribe(
         self, audio_wav: bytes, *, language: Lang | None = None, verbatim: bool = False
     ) -> SttResult:
-        """Transcribe one utterance; ``language=None`` asks Audio-Engine to detect it.
+        """Transcribe one utterance; ``language=None`` asks the server to detect it.
 
         ``verbatim`` has no server-side switch yet: Whisper already keeps most
         disfluencies and grammar errors as spoken.
@@ -150,11 +150,11 @@ class AudioEngineSttClient:
         return parse_stt(_json(response, self._endpoint))
 
 
-class AudioEnginePronClient:
-    """PronClient over Audio-Engine ``POST /assess?target=...``."""
+class HttpPronClient:
+    """PronClient over the speech service ``POST /assess?target=...``."""
 
     def __init__(self, http: ModelHttp, endpoint: ModelEndpoint):
-        """Use ``endpoint`` (Audio-Engine base URL) through the shared transport."""
+        """Use ``endpoint`` (speech service base URL) through the shared transport."""
         self._http = http
         self._endpoint = endpoint
 
@@ -189,9 +189,9 @@ def _b64decode(value: object, what: str, endpoint: ModelEndpoint) -> bytes:
 
 
 class VoiceCloneTtsClient:
-    """TtsClient over the voice-cloning service ``POST /clone``, in one teacher's voice.
+    """TtsClient over the voice-cloning service ``POST /clone``, in one reference voice.
 
-    Every request carries the teacher's reference clip; the service caches it by
+    Every request carries the voice's reference clip; the service caches it by
     content, so repeating it costs upload time only. Normal speed streams NDJSON
     messages: ``meta`` (sample rate), ``audio`` (Base64 PCM16 mono), then ``done``
     or ``error``. The service changes speed only for whole-file requests, so
@@ -204,7 +204,7 @@ class VoiceCloneTtsClient:
         http: ModelHttp,
         endpoint: ModelEndpoint,
         *,
-        voice: TeacherVoice,
+        voice: VoiceProfile,
         sample_rate: int = CLONE_SAMPLE_RATE,
     ):
         """Speak in ``voice``; ``sample_rate`` is what the pipeline expects."""

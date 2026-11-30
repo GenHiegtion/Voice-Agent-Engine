@@ -1,4 +1,4 @@
-"""Format learner turns as structured lines the Teacher prompt can read consistently."""
+"""Format learner turns as structured lines the LLM prompt can read consistently."""
 
 from voiceagent_engine.core.models import Mode, PronResult, SttResult
 

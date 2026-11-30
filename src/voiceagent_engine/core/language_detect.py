@@ -1,4 +1,4 @@
-"""Decide whether a learner turn was actually Vietnamese (e.g. a question to the teacher).
+"""Decide whether a learner turn was actually Vietnamese (e.g. a question to the bot).
 
 Low English STT confidence is deliberately NOT used as a signal: A1–A2 learners who
 mispronounce get low confidence too, and those are exactly the turns that need scoring.

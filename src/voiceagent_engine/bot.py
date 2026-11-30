@@ -37,7 +37,7 @@ from voiceagent_engine.services.bilingual_tts import BilingualTTSService
 from voiceagent_engine.services.lesson_stt import LessonSTTService
 from voiceagent_engine.services.listen_stt import ListenSTTService
 from voiceagent_engine.services.llm import create_llm
-from voiceagent_engine.services.streaming_stt import AudioEngineStreamingSTTService
+from voiceagent_engine.services.streaming_stt import StreamingSTTService
 from voiceagent_engine.session.demo_lesson import demo_lesson
 from voiceagent_engine.session.lesson import Lesson
 from voiceagent_engine.session.turn_context import InputMode, TurnContext
@@ -59,7 +59,7 @@ def build_user_params(settings: Settings) -> LLMUserAggregatorParams:
     )
 
 
-BOT_NAME = "Teacher"
+BOT_NAME = "VoiceAgent"
 
 
 def smallwebrtc_transport(connection: SmallWebRTCConnection, settings: Settings) -> BaseTransport:
@@ -97,8 +97,8 @@ async def run_bot(
     """Run one lesson session until the client disconnects, never joins, or the lesson ends."""
     lesson = lesson or demo_lesson()  # TODO(backend): load LessonSession from the main backend
     turn = TurnContext(input_mode=settings.input_mode)
-    # TODO(backend): the lesson brings its teacher's admin-uploaded voice clip.
-    clients = build_clients(settings, http, voice=lesson.teacher_voice)
+    # TODO(backend): the lesson brings its own uploaded voice clip.
+    clients = build_clients(settings, http, voice=lesson.voice)
     cache = AudioCache()
     # Pre-synthesize in the background: a cold TTS container on Modal can take tens of
     # seconds, and the session must not wait for it. Cache misses fall back to live TTS.
@@ -211,12 +211,12 @@ async def run_listen_bot(
     http: ModelHttp,
     language: Lang | None,
 ) -> None:
-    """Listen-only session (the web chatbot's mic): VAD, STT, transcripts to the client."""
+    """Listen-only session (dictation): VAD, STT, transcripts to the client."""
     endpoint = settings.model_endpoint("stt")
     if settings.stt_stream and endpoint is not None:
         # Live partials, and the server decides when a sentence ends (0.6 s of silence).
         processors: list[FrameProcessor] = [
-            AudioEngineStreamingSTTService(endpoint=endpoint, language=language)
+            StreamingSTTService(endpoint=endpoint, language=language)
         ]
     else:
         clients = build_clients(settings, http)

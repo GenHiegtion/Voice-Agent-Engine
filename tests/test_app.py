@@ -106,16 +106,16 @@ def test_start_daily_api_failure_returns_502() -> None:
 
 
 def test_cors_allows_the_web_origin() -> None:
-    settings = Settings(_env_file=None, cors_origins="https://talkwise.onrender.com")
+    settings = Settings(_env_file=None, cors_origins="https://app.example.com")
     with TestClient(create_app(settings, session_runner=never_called)) as c:
         response = c.options(
             "/start",
             headers={
-                "Origin": "https://talkwise.onrender.com",
+                "Origin": "https://app.example.com",
                 "Access-Control-Request-Method": "POST",
             },
         )
-    assert response.headers["access-control-allow-origin"] == "https://talkwise.onrender.com"
+    assert response.headers["access-control-allow-origin"] == "https://app.example.com"
 
 
 def test_start_mode_stt_runs_listen_only_session_with_language() -> None:

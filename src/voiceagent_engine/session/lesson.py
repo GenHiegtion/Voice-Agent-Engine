@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 
 from voiceagent_engine.core.criteria import PassCriteria
-from voiceagent_engine.core.models import TeacherVoice
+from voiceagent_engine.core.models import VoiceProfile
 
 
 class Phase(StrEnum):
@@ -44,13 +44,13 @@ class LessonStep:
 
 @dataclass(frozen=True)
 class Lesson:
-    """An ordered list of steps, spoken in the voice of the lesson's teacher."""
+    """An ordered list of steps, spoken in the lesson's voice."""
 
     lesson_id: str
     title: str
     steps: tuple[LessonStep, ...]
-    # The teacher's own voice (uploaded by an admin); None = the configured default voice.
-    teacher_voice: TeacherVoice | None = None
+    # The lesson's own uploaded voice; None = the configured default voice.
+    voice: VoiceProfile | None = None
 
     def first_step(self) -> LessonStep:
         """The step the lesson starts with."""

@@ -8,13 +8,13 @@ from voiceagent_engine.adapters.fakes import FakePronClient, FakeSttClient, Fake
 from voiceagent_engine.adapters.http import ModelHttp
 from voiceagent_engine.adapters.model_clients import (
     CLONE_SAMPLE_RATE,
-    AudioEnginePronClient,
-    AudioEngineSttClient,
+    HttpPronClient,
+    HttpSttClient,
     VoiceCloneTtsClient,
 )
 from voiceagent_engine.adapters.voice import default_voice
 from voiceagent_engine.config.settings import ConfigError, Settings
-from voiceagent_engine.core.models import TeacherVoice
+from voiceagent_engine.core.models import VoiceProfile
 
 logger = logging.getLogger(__name__)
 
@@ -44,19 +44,19 @@ def check_config(settings: Settings) -> None:
 
 
 def build_clients(
-    settings: Settings, http: ModelHttp, *, voice: TeacherVoice | None = None
+    settings: Settings, http: ModelHttp, *, voice: VoiceProfile | None = None
 ) -> ModelClients:
     """Fake client for every service without a URL; real client otherwise.
 
-    ``voice`` is the lesson teacher's voice; None uses the configured default.
+    ``voice`` is the lesson's voice; None uses the configured default.
     """
     check_config(settings)
     stt_ep = settings.model_endpoint("stt")
     pron_ep = settings.model_endpoint("pron")
     tts_ep = settings.model_endpoint("tts")
     clients = ModelClients(
-        stt=AudioEngineSttClient(http, stt_ep) if stt_ep else FakeSttClient(),
-        pron=AudioEnginePronClient(http, pron_ep) if pron_ep else FakePronClient(),
+        stt=HttpSttClient(http, stt_ep) if stt_ep else FakeSttClient(),
+        pron=HttpPronClient(http, pron_ep) if pron_ep else FakePronClient(),
         tts=(
             VoiceCloneTtsClient(
                 http,

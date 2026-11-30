@@ -28,7 +28,7 @@ def test_encode_voice_rejects_clip_too_large_for_the_service(
 
 
 def test_load_voice_reads_the_file_once(tmp_path: Path) -> None:
-    path = tmp_path / "teacher.wav"
+    path = tmp_path / "voice.wav"
     path.write_bytes(b"RIFF clip")
     first = load_voice(path, "Xin chào")
     path.write_bytes(b"changed")

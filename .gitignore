@@ -20,5 +20,6 @@ logs/
 
 # Structure rules
 .claude/
-# Teacher voice clips (uploaded by admins; local test clips here)
+
+# Reference voice clips (uploaded by admins; local test clips here)
 voices/
