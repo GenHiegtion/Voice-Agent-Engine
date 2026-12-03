@@ -22,12 +22,14 @@ from pipecat.transports.smallwebrtc.transport import SmallWebRTCTransport
 from pipecat.turns.user_turn_strategies import ExternalUserTurnStrategies
 from pipecat.workers.runner import WorkerRunner
 
+from voiceagent_engine.adapters.conversation import ConversationClient, SessionRequest
 from voiceagent_engine.adapters.factory import build_clients
 from voiceagent_engine.adapters.http import ModelHttp
 from voiceagent_engine.adapters.warmup import keep_warm
-from voiceagent_engine.config.settings import Settings
+from voiceagent_engine.config.settings import ConfigError, Settings
 from voiceagent_engine.core.models import Lang, Segment
 from voiceagent_engine.flows.lesson_flow import LessonFlow
+from voiceagent_engine.processors.conversation_turns import ConversationTurnProcessor
 from voiceagent_engine.processors.lang_tag_parser import LangTagParser
 from voiceagent_engine.processors.mic_gate import MicGate
 from voiceagent_engine.processors.transcript_annotator import TranscriptAnnotator
@@ -86,6 +88,40 @@ def daily_transport(room_url: str, token: str, settings: Settings) -> BaseTransp
             audio_out_sample_rate=settings.tts_sample_rate,
         ),
     )
+
+
+async def end_if_nobody_joins(
+    worker: PipelineWorker, joined: asyncio.Event, settings: Settings
+) -> None:
+    """Cancel the session if no client connects in time (frees its slot).
+
+    A Daily room exists before the learner joins it; they may never do.
+    """
+    try:
+        await asyncio.wait_for(joined.wait(), settings.client_join_timeout_s)
+    except TimeoutError:
+        logger.warning("No client joined within %.0f s, ending", settings.client_join_timeout_s)
+        await worker.cancel()
+
+
+def keep_warm_tasks(settings: Settings, http: ModelHttp) -> list[asyncio.Task]:
+    """Ping idle Modal endpoints during the session (none when the interval is 0).
+
+    Modal scales a container down after a short idle window; the learner's thinking
+    time must not cost a cold start (about 100 s) on the next sentence.
+    """
+    if settings.keep_warm_interval_s <= 0:
+        return []
+    return [
+        asyncio.create_task(
+            keep_warm(
+                http,
+                settings.model_endpoints(),
+                interval_s=settings.keep_warm_interval_s,
+                timeout_s=settings.warmup_timeout_s,
+            )
+        )
+    ]
 
 
 async def run_bot(
@@ -173,30 +209,11 @@ async def run_bot(
         await worker.cancel()
 
     joined = asyncio.Event()
-
-    async def end_if_nobody_joins() -> None:
-        # A Daily room exists before the learner joins it; free the slot if they never do.
-        try:
-            await asyncio.wait_for(joined.wait(), settings.client_join_timeout_s)
-        except TimeoutError:
-            logger.warning("No client joined within %.0f s, ending", settings.client_join_timeout_s)
-            await worker.cancel()
-
-    join_task = asyncio.create_task(end_if_nobody_joins())
-    background = [join_task, cache_task]
-    if settings.keep_warm_interval_s > 0:
-        # Modal scales a container down after a short idle window; the learner's
-        # thinking time must not cost a cold start (about 100 s) on the next sentence.
-        background.append(
-            asyncio.create_task(
-                keep_warm(
-                    http,
-                    settings.model_endpoints(),
-                    interval_s=settings.keep_warm_interval_s,
-                    timeout_s=settings.warmup_timeout_s,
-                )
-            )
-        )
+    background = [
+        asyncio.create_task(end_if_nobody_joins(worker, joined, settings)),
+        cache_task,
+        *keep_warm_tasks(settings, http),
+    ]
     runner = WorkerRunner(handle_sigint=False)
     try:
         await runner.run(worker)
@@ -242,15 +259,85 @@ async def run_listen_bot(
     async def on_client_disconnected(transport: object, client: object) -> None:
         await worker.cancel()
 
-    async def end_if_nobody_joins() -> None:
-        try:
-            await asyncio.wait_for(joined.wait(), settings.client_join_timeout_s)
-        except TimeoutError:
-            logger.warning("No client joined within %.0f s, ending", settings.client_join_timeout_s)
-            await worker.cancel()
-
-    join_task = asyncio.create_task(end_if_nobody_joins())
+    join_task = asyncio.create_task(end_if_nobody_joins(worker, joined, settings))
     try:
         await WorkerRunner(handle_sigint=False).run(worker)
     finally:
         join_task.cancel()
+
+
+async def run_conversation_bot(
+    transport: BaseTransport,
+    settings: Settings,
+    http: ModelHttp,
+    request: SessionRequest,
+) -> None:
+    """Conversation session: STT, then the LLM module writes each reply, then TTS."""
+    endpoint = settings.llm_endpoint()
+    if endpoint is None:
+        raise ConfigError("VA_LLM_BASE_URL is not set; the LLM module is required")
+    turn = TurnContext(input_mode=settings.input_mode)  # stays OPEN: one auto-detect STT call
+    clients = build_clients(settings, http)
+    mic_gate = MicGate(
+        turn=turn,
+        ptt_tail_s=settings.ptt_tail_s,
+        unlock_debounce_s=settings.mic_unlock_debounce_s,
+    )
+    stt = LessonSTTService(
+        turn=turn,
+        stt=clients.stt,
+        pron=clients.pron,
+        pron_timeout_s=settings.pron_timeout_s,
+        filler_delay_s=settings.filler_delay_s,
+        filler_text=settings.filler_text,
+        stt_ttfb_timeout=settings.stt_ttfb_timeout_s,
+    )
+    # The LLM module keeps the conversation; this context only delimits user turns.
+    context_agg = LLMContextAggregatorPair(LLMContext(), user_params=build_user_params(settings))
+    conversation = ConversationTurnProcessor(
+        client=ConversationClient(http, endpoint),
+        request=request,
+    )
+    tts = BilingualTTSService(
+        client=clients.tts,
+        cache=AudioCache(),
+        slow_rate=settings.slow_speech_rate,
+        sample_rate=settings.tts_sample_rate,
+    )
+    pipeline = Pipeline(
+        [
+            transport.input(),
+            mic_gate,
+            stt,
+            context_agg.user(),
+            conversation,
+            tts,
+            transport.output(),
+            context_agg.assistant(),
+        ]
+    )
+    worker = PipelineWorker(
+        pipeline, params=PipelineParams(enable_metrics=True, enable_usage_metrics=True)
+    )
+    joined = asyncio.Event()
+
+    @transport.event_handler("on_client_connected")
+    async def on_client_connected(transport: object, client: object) -> None:
+        logger.info("Client connected, starting a conversation")
+        joined.set()
+        await conversation.start()
+
+    @transport.event_handler("on_client_disconnected")
+    async def on_client_disconnected(transport: object, client: object) -> None:
+        await worker.cancel()
+
+    background = [
+        asyncio.create_task(end_if_nobody_joins(worker, joined, settings)),
+        *keep_warm_tasks(settings, http),
+    ]
+    try:
+        await WorkerRunner(handle_sigint=False).run(worker)
+    finally:
+        for task in background:
+            task.cancel()
+        await conversation.close()
