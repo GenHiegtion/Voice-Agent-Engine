@@ -12,8 +12,8 @@ from pipecat.services.openai.llm import OpenAILLMService
 from voiceagent_engine.config.settings import ConfigError, Settings
 
 # Some model APIs reject a request whose messages are all system/developer
-# instructions, which is exactly the greeting turn of a lesson.
-SESSION_START_USER_MESSAGE = "(The learner has joined.)"
+# instructions, which is exactly the greeting turn of a session.
+SESSION_START_USER_MESSAGE = "(The user has joined.)"
 CONVERSATION_ROLES = frozenset({"user", "assistant", "tool"})
 
 

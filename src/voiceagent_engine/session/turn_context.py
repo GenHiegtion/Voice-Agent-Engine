@@ -9,7 +9,7 @@ from voiceagent_engine.core.models import Mode
 
 
 class InputMode(StrEnum):
-    """How the learner's turns are delimited."""
+    """How the user's turns are delimited."""
 
     PTT = "ptt"
     VAD = "vad"
@@ -26,7 +26,7 @@ class ViLevel(StrEnum):
 
 @dataclass
 class TurnContext:
-    """Shared by Flows tools, MicGate, LessonSTTService and TranscriptAnnotator."""
+    """Shared by Flows tools, MicGate, TurnSTTService and TranscriptAnnotator."""
 
     mode: Mode = Mode.OPEN
     item_id: str | None = None
@@ -37,7 +37,7 @@ class TurnContext:
     best_score: float | None = None
     must_advance: bool = False
     completed_items: dict[str, Verdict] = field(default_factory=dict)
-    practice_lock: bool = False
+    lock_while_bot_speaks: bool = False
     input_mode: InputMode = InputMode.PTT
     vi_level: ViLevel = ViLevel.MEDIUM
     learner_level: str = "A1"
@@ -64,7 +64,7 @@ class TurnContext:
         self.expected_structure = expected_structure
         self.target_text = None
 
-    def reset_for_node(self, *, practice_lock: bool) -> None:
+    def reset_for_node(self, *, lock_while_bot_speaks: bool) -> None:
         """Clear the exercise when entering a new lesson node."""
         self.mode = Mode.OPEN
         self.item_id = None
@@ -74,7 +74,7 @@ class TurnContext:
         self.best_score = None
         self.must_advance = False
         self.completed_items.clear()
-        self.practice_lock = practice_lock
+        self.lock_while_bot_speaks = lock_while_bot_speaks
 
     def record_attempt(self, accuracy: float | None) -> Decision:
         """Count one scored REPEAT attempt and return the resulting decision."""
@@ -101,7 +101,7 @@ class TurnContext:
             "attempts": self.attempts,
             "best_score": self.best_score,
             "completed_items": {k: v.value for k, v in self.completed_items.items()},
-            "practice_lock": self.practice_lock,
+            "lock_while_bot_speaks": self.lock_while_bot_speaks,
             "input_mode": self.input_mode.value,
             "vi_level": self.vi_level.value,
             "learner_level": self.learner_level,

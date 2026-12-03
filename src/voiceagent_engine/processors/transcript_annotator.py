@@ -27,7 +27,7 @@ class TranscriptAnnotator(FrameProcessor):
         self._turn = turn
 
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
-        """Annotate TranscriptionFrames produced by LessonSTTService."""
+        """Annotate TranscriptionFrames produced by TurnSTTService."""
         await super().process_frame(frame, direction)
         if isinstance(frame, TranscriptionFrame) and isinstance(frame.result, RecognitionResult):
             await self._annotate(frame, frame.result)

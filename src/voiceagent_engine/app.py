@@ -1,4 +1,4 @@
-"""FastAPI entrypoint: start lesson sessions (Daily or SmallWebRTC) and a health check."""
+"""FastAPI entrypoint: start voice sessions (Daily or SmallWebRTC) and a health check."""
 
 import logging
 import uuid
@@ -56,7 +56,7 @@ class CapacityError(Exception):
 
 
 class SessionLimiter:
-    """Caps concurrent lesson sessions in this process (all run in one event loop)."""
+    """Caps concurrent sessions in this process (all run in one event loop)."""
 
     def __init__(self, max_sessions: int) -> None:
         """Allow up to ``max_sessions`` concurrent sessions."""
@@ -79,7 +79,7 @@ class SessionLimiter:
         try:
             await session
         except Exception:
-            logger.exception("Lesson session crashed")
+            logger.exception("Session crashed")
         finally:
             self.active -= 1
 

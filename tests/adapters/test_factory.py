@@ -45,10 +45,10 @@ def test_build_clients_with_urls_uses_real_clients(ref_clip: Path) -> None:
     assert isinstance(clients.tts, VoiceCloneTtsClient)
 
 
-def test_build_clients_prefers_the_lesson_voice(ref_clip: Path) -> None:
+def test_build_clients_prefers_the_session_voice(ref_clip: Path) -> None:
     config = Settings(_env_file=None, tts_url=TTS_URL, tts_ref_audio=ref_clip)
-    lesson_voice = VoiceProfile("Y3VzdG9t", "Hello there")
-    clients = build_clients(config, ModelHttp.from_settings(config), voice=lesson_voice)
+    session_voice = VoiceProfile("Y3VzdG9t", "Hello there")
+    clients = build_clients(config, ModelHttp.from_settings(config), voice=session_voice)
     assert isinstance(clients.tts, VoiceCloneTtsClient)
     body = clients.tts.request_body("Hi", Lang.EN, 1.0)
     assert (body["ref_audio_base64"], body["prompt_text"]) == ("Y3VzdG9t", "Hello there")

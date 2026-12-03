@@ -34,24 +34,24 @@ async def test_llm_segments_are_routed_by_language_in_order() -> None:
     tts, client = make_tts()
     frames = [
         LLMFullResponseStartFrame(),
-        AggregatedTextFrame("Em nghe cô đọc nhé.", "vi"),
+        AggregatedTextFrame("Bạn nghe mình đọc nhé.", "vi"),
         AggregatedTextFrame("Three books.", "en_slow"),
-        AggregatedTextFrame("Em thử đi.", "vi"),
+        AggregatedTextFrame("Bạn thử đi.", "vi"),
         LLMFullResponseEndFrame(),
         SleepFrame(sleep=0.2),
     ]
     down, _ = await run_test(tts, frames_to_send=frames)
 
     assert client.calls == [
-        ("Em nghe cô đọc nhé.", Lang.VI, 1.0),
+        ("Bạn nghe mình đọc nhé.", Lang.VI, 1.0),
         ("Three books.", Lang.EN, 0.75),
-        ("Em thử đi.", Lang.VI, 1.0),
+        ("Bạn thử đi.", Lang.VI, 1.0),
     ]
     spoken = [f.text for f in down if isinstance(f, TTSTextFrame)]
     assert spoken == [
-        "<vi>Em nghe cô đọc nhé.</vi>",
+        "<vi>Bạn nghe mình đọc nhé.</vi>",
         "<en slow>Three books.</en>",
-        "<vi>Em thử đi.</vi>",
+        "<vi>Bạn thử đi.</vi>",
     ]
 
 
@@ -61,11 +61,11 @@ async def test_speak_frame_uses_cache_and_its_text_type() -> None:
     tts, client = make_tts(cache)
     frames = [
         TTSSpeakFrame("I have three books!", text_type="en"),
-        TTSSpeakFrame("Để cô nghe lại nhé.", text_type="vi", append_to_context=False),
+        TTSSpeakFrame("Để mình nghe lại nhé.", text_type="vi", append_to_context=False),
         SleepFrame(sleep=0.2),
     ]
     down, _ = await run_test(tts, frames_to_send=frames)
 
     # The model sentence is served from the cache despite different punctuation.
-    assert client.calls == [("Để cô nghe lại nhé.", Lang.VI, 1.0)]
+    assert client.calls == [("Để mình nghe lại nhé.", Lang.VI, 1.0)]
     assert any(isinstance(f, TTSAudioRawFrame) for f in down)

@@ -1,4 +1,4 @@
-"""Build and run the Pipecat pipeline for one lesson session."""
+"""Build and run the Pipecat pipeline for one voice session."""
 
 import asyncio
 import logging
@@ -36,10 +36,10 @@ from voiceagent_engine.processors.transcript_annotator import TranscriptAnnotato
 from voiceagent_engine.rtvi.messages import server_message
 from voiceagent_engine.services.audio_cache import AudioCache
 from voiceagent_engine.services.bilingual_tts import BilingualTTSService
-from voiceagent_engine.services.lesson_stt import LessonSTTService
 from voiceagent_engine.services.listen_stt import ListenSTTService
 from voiceagent_engine.services.llm import create_llm
 from voiceagent_engine.services.streaming_stt import StreamingSTTService
+from voiceagent_engine.services.turn_stt import TurnSTTService
 from voiceagent_engine.session.demo_lesson import demo_lesson
 from voiceagent_engine.session.lesson import Lesson
 from voiceagent_engine.session.turn_context import InputMode, TurnContext
@@ -95,7 +95,7 @@ async def end_if_nobody_joins(
 ) -> None:
     """Cancel the session if no client connects in time (frees its slot).
 
-    A Daily room exists before the learner joins it; they may never do.
+    A Daily room exists before the user joins it; they may never do.
     """
     try:
         await asyncio.wait_for(joined.wait(), settings.client_join_timeout_s)
@@ -107,7 +107,7 @@ async def end_if_nobody_joins(
 def keep_warm_tasks(settings: Settings, http: ModelHttp) -> list[asyncio.Task]:
     """Ping idle Modal endpoints during the session (none when the interval is 0).
 
-    Modal scales a container down after a short idle window; the learner's thinking
+    Modal scales a container down after a short idle window; the user's thinking
     time must not cost a cold start (about 100 s) on the next sentence.
     """
     if settings.keep_warm_interval_s <= 0:
@@ -152,7 +152,7 @@ async def run_bot(
         ptt_tail_s=settings.ptt_tail_s,
         unlock_debounce_s=settings.mic_unlock_debounce_s,
     )
-    stt = LessonSTTService(
+    stt = TurnSTTService(
         turn=turn,
         stt=clients.stt,
         pron=clients.pron,
@@ -283,7 +283,7 @@ async def run_conversation_bot(
         ptt_tail_s=settings.ptt_tail_s,
         unlock_debounce_s=settings.mic_unlock_debounce_s,
     )
-    stt = LessonSTTService(
+    stt = TurnSTTService(
         turn=turn,
         stt=clients.stt,
         pron=clients.pron,

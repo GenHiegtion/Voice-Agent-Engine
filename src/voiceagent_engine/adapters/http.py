@@ -116,7 +116,7 @@ class ModelHttp:
         """POST to ``endpoint.url + path``; return a successful response or raise AdapterError.
 
         Connection errors and 502/503/504 are retried (a cold container); read
-        timeouts are not, since retrying would double the learner's wait.
+        timeouts are not, since retrying would double the user's wait.
         """
         with self._track(endpoint):
             return await self._post(

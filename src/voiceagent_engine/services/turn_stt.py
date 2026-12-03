@@ -25,14 +25,14 @@ def to_language(lang: str) -> Language | None:
         return None
 
 
-class LessonSTTService(SegmentedSTTService):
-    """Transcribe one learner utterance according to what the lesson is waiting for.
+class TurnSTTService(SegmentedSTTService):
+    """Transcribe one user utterance according to what the session is waiting for.
 
     The STT server is one multilingual model:
 
     - OPEN: one call with automatic language detection.
     - REPEAT / QUESTION: two calls in parallel on the same audio, one forced to
-      English (the transcript to judge) and one auto-detected (did the learner
+      English (the transcript to judge) and one auto-detected (did the user
       switch to Vietnamese?), plus pronunciation scoring for REPEAT.
     """
 

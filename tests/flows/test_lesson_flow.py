@@ -44,7 +44,7 @@ async def test_initial_node_is_warmup_with_its_tools() -> None:
 async def test_practice_node_enables_lock_and_restricts_item_ids() -> None:
     flow, turn, _ = await at_practice()
     node = flow.build_node(flow.step)
-    assert turn.practice_lock
+    assert turn.lock_while_bot_speaks
     ask_repeat = next(f for f in node["functions"] if f.name == "ask_repeat")
     assert ask_repeat.properties["item_id"]["enum"] == ["s1", "s2"]
 

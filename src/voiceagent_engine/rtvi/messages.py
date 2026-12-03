@@ -65,7 +65,7 @@ class LessonStateEvent(BaseModel):
 
 
 class MicStateEvent(BaseModel):
-    """Whether the learner may speak now."""
+    """Whether the user may speak now."""
 
     type: Literal["mic_state"] = "mic_state"
     locked: bool

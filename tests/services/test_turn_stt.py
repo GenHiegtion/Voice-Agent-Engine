@@ -6,11 +6,11 @@ from pipecat.frames.frames import TTSSpeakFrame
 from voiceagent_engine.adapters.fakes import FakePronClient, FakeSttClient
 from voiceagent_engine.core.criteria import PassCriteria
 from voiceagent_engine.core.models import Lang, Mode, SttResult
-from voiceagent_engine.services.lesson_stt import LessonSTTService
+from voiceagent_engine.services.turn_stt import TurnSTTService
 from voiceagent_engine.session.turn_context import TurnContext
 
 TARGET = "I have three books."
-FILLER = "Để cô nghe lại nhé."
+FILLER = "Để mình nghe lại nhé."
 
 
 def service(
@@ -19,13 +19,13 @@ def service(
     *,
     mode: Mode = Mode.REPEAT,
     filler_delay_s: float = 1.0,
-) -> LessonSTTService:
+) -> TurnSTTService:
     turn = TurnContext()
     if mode is Mode.REPEAT:
         turn.start_repeat("s1", TARGET, PassCriteria())
     elif mode is Mode.QUESTION:
         turn.start_question("past simple")
-    svc = LessonSTTService(
+    svc = TurnSTTService(
         turn=turn,
         stt=stt,
         pron=pron,

@@ -1,4 +1,4 @@
-"""Gate learner audio before STT: push-to-talk turns and the practice mic lock."""
+"""Gate user audio before STT: push-to-talk turns and the optional mic lock."""
 
 import asyncio
 import logging
@@ -34,8 +34,8 @@ class MicGate(FrameProcessor):
       ``ExternalUserTurnStrategies`` resolves (and interrupts the bot on).
       Audio keeps flowing while unlocked so the STT's 1 s rolling buffer gives a
       pre-roll; after release we wait ``ptt_tail_s`` so the last sound is kept.
-    - Lock: drops learner audio while the bot speaks during the greeting, and
-      during practice when ``turn.practice_lock`` is on. Unlocks after the bot has
+    - Lock: drops user audio while the bot speaks during the greeting, and
+      whenever ``turn.lock_while_bot_speaks`` is on. Unlocks after the bot has
       been silent for ``unlock_debounce_s`` (so short gaps between sentences don't
       reopen the mic). Locking here, before STT, means echo never reaches STT or
       the scorer and never counts as an attempt.
@@ -65,7 +65,7 @@ class MicGate(FrameProcessor):
 
     @property
     def locked(self) -> bool:
-        """Whether learner audio is currently dropped."""
+        """Whether user audio is currently dropped."""
         return self._locked
 
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
@@ -100,7 +100,7 @@ class MicGate(FrameProcessor):
     async def _on_bot_started_speaking(self) -> None:
         self._bot_speaking = True
         await self._cancel_unlock()
-        if self._turn.practice_lock and not self._locked:
+        if self._turn.lock_while_bot_speaks and not self._locked:
             await self._set_locked(True, LOCK_REASON_BOT_SPEAKING)
 
     async def _on_bot_stopped_speaking(self) -> None:

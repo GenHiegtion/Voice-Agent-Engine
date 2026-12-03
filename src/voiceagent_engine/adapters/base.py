@@ -27,7 +27,7 @@ class SttClient(Protocol):
             language: Force this language, or None to let the model detect it
                 (the result's ``lang`` then reports what it detected).
             verbatim: Keep disfluencies and grammar errors as spoken instead of
-                letting the model normalise them (used to judge learner answers).
+                letting the model normalise them (used to judge the user's answers).
         """
         ...
 

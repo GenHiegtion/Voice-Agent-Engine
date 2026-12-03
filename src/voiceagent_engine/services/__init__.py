@@ -1,1 +1,1 @@
-"""Pipecat services (STT, TTS, LLM) specialised for lessons."""
+"""Pipecat services (STT, TTS, LLM) for the voice pipeline."""
