@@ -62,9 +62,11 @@ class Settings(BaseSettings):
     # End a session whose client has not connected after this long (frees the slot).
     client_join_timeout_s: float = 60.0
 
-    # LLM gateway (the LLM module on Railway): OpenAI-compatible, with streaming and
-    # tool calling, which Pipecat Flows needs. Use the public *.up.railway.app domain:
-    # a sleeping Railway service is not woken by private-network traffic.
+    # The LLM module on Railway: root URL (it serves /sessions, /personas, ...) and the key
+    # it issued to this voice bot (X-API-Key). Conversation turns go to it. Use the public
+    # *.up.railway.app domain: a sleeping Railway service is not woken by private traffic.
+    # VA_LLM_MODEL and the timeout/retry fields are only used by the lesson flow's
+    # OpenAI-compatible client.
     llm_base_url: str | None = None
     llm_api_key: SecretStr | None = None
     llm_model: str = "default"
@@ -156,10 +158,12 @@ class Settings(BaseSettings):
         return [ep for name in MODAL_SERVICES if (ep := self.model_endpoint(name))]
 
     def llm_endpoint(self) -> ModelEndpoint | None:
-        """The LLM gateway as an endpoint (used for wake-ups), if configured."""
+        """The LLM module as an endpoint (its key travels as X-API-Key), if configured."""
         if not self.llm_base_url:
             return None
-        return ModelEndpoint(name="llm", url=self.llm_base_url)
+        return ModelEndpoint(
+            name="llm", url=self.llm_base_url.rstrip("/"), api_key=self.llm_api_key
+        )
 
     def cors_origin_list(self) -> list[str]:
         """``cors_origins`` as a list (``["*"]`` allows any origin)."""

@@ -10,9 +10,10 @@ The module sits between the learner's browser and the team's model servers. It:
 - decides when a learner turn starts and ends (push-to-talk by default, VAD optional) and locks the mic while the bot speaks during practice;
 - picks the right STT model for what the lesson is waiting for, scores pronunciation in parallel, and notices when the learner switches to Vietnamese;
 - splits the LLM output into `<vi>` / `<en>` segments, speaks each one with the right voice, and sends two-colour subtitles;
+- holds a spoken conversation (scenario role-play or free chat) through the team's LLM module, which writes every reply;
 - runs a 5-step lesson (PPP: warm-up, presentation, practice, production, wrap-up) as a state machine with Pipecat Flows, where code (not the LLM) decides when a step is passed.
 
-It does **not** contain any model. STT, pronunciation scoring and TTS are served from [Modal](https://modal.com) web endpoints, and the LLM is reached through an OpenAI-compatible gateway (the LLM module on Railway). Out of scope: the CMS, the error book / SRS, data storage (everything goes through the main backend's API) and authentication (the module only receives a session token signed by the main backend).
+It does **not** contain any model. STT, pronunciation scoring and TTS are served from [Modal](https://modal.com) web endpoints, and the bot's replies come from the LLM module on Railway. Out of scope: the CMS, the error book / SRS, data storage (everything goes through the main backend's API) and authentication (the module only receives a session token signed by the main backend).
 
 ## Status
 
@@ -21,7 +22,8 @@ This is a working skeleton:
 | Part | State |
 | --- | --- |
 | Pipeline, turn taking, mic lock, language routing, lesson flow, HTTP signalling | Implemented and unit-tested |
-| LLM | Client implemented: any OpenAI-compatible endpoint with **tool calling** (required by Pipecat Flows). The Railway LLM module is not connected yet |
+| LLM module | Connected (`VA_LLM_BASE_URL`, `VA_LLM_API_KEY`): conversation sessions send each learner turn to it and speak the streamed answer (`adapters/conversation.py`, `processors/conversation_turns.py`). Tested against the module running locally offline |
+| Lesson flow LLM | The PPP lesson flow (`mode: "lesson"`) still expects an OpenAI-compatible endpoint with tool calling (Pipecat Flows), which the LLM module is not |
 | STT, pronunciation scoring (speech service), TTS (voice-cloning service) | Real clients in `adapters/model_clients.py`, used when the URL is set; fakes otherwise. Not yet tested against the live servers |
 | Lesson loading, session token check, per-turn logging, checkpoints, quick-action buttons, `set_vi_level`, Examiner | Not started (see [Roadmap](#roadmap)) |
 
@@ -31,7 +33,7 @@ With the fakes, STT returns an empty transcript and TTS plays a beep whose lengt
 
 - Python 3.12 (see `.python-version`)
 - [uv](https://docs.astral.sh/uv/) 0.12+
-- An OpenAI-compatible LLM endpoint with tool calling, and its API key
+- The LLM module and the API key it issued to this voice bot
 - Optionally, the team's STT / pronunciation / TTS endpoints on Modal
 
 ## Quick start
@@ -59,8 +61,8 @@ All settings are environment variables with the `VA_` prefix, read from the proc
 | `VA_DAILY_ROOM_EXP_HOURS` | `1.0` | Lifetime of each room and its token |
 | `VA_DAILY_ROOM_GEO` | — | Region of the rooms, e.g. `ap-southeast-1` for learners in Vietnam (Daily picks if unset) |
 | `VA_CLIENT_JOIN_TIMEOUT_S` | `60.0` | End a session whose browser has not joined after this long, freeing its slot |
-| `VA_LLM_BASE_URL` | — (required) | OpenAI-compatible base URL of the LLM gateway (on Railway, the public `*.up.railway.app` domain) |
-| `VA_LLM_API_KEY` | — (required) | API key of the gateway |
+| `VA_LLM_BASE_URL` | — (required) | Root URL of the LLM module (the public `*.up.railway.app` domain, no `/v1`) |
+| `VA_LLM_API_KEY` | — (required) | The key the LLM module issued to this voice bot, sent as `X-API-Key` |
 | `VA_LLM_MODEL` | `default` | Model name the gateway expects |
 | `VA_LLM_REQUEST_TIMEOUT_S` | `10.0` | Per-request timeout before Pipecat retries |
 | `VA_LLM_RETRY_ON_TIMEOUT` | `true` | Retry once on timeout. Connection errors are retried by the OpenAI client |
@@ -92,10 +94,10 @@ All settings are environment variables with the `VA_` prefix, read from the proc
 
 | Service | Provided by | How this module reaches it |
 | --- | --- | --- |
-| Web app + main API | Host application | Production: `VITE_BOT_URL=https://<bot host>/start` (Daily). Local: `VITE_BOT_URL=http://localhost:7860/api/offer` (SmallWebRTC). It sends no push-to-talk messages, so run with `VA_INPUT_MODE=vad`. Its `requestData` (`level`, `scenario`, `ui_lang`, `pace`) is not read yet (the demo lesson runs) |
+| Web app + main API | Host application | Production: `VITE_BOT_URL=https://<bot host>/start` (Daily). Local: `VITE_BOT_URL=http://localhost:7860/api/offer` (SmallWebRTC). It sends no push-to-talk messages, so run with `VA_INPUT_MODE=vad`. Its `requestData` starts a conversation: `scenario` (a scenario id; none means free chat) and `level` (CEFR) are passed to the LLM module; `ui_lang` and `pace` are not read yet |
 | STT + pronunciation | Speech service | `VA_STT_URL` / `VA_PRON_URL` (+ `VA_*_API_KEY` if its `API_KEY` is set) |
 | TTS | Voice-cloning service | `VA_TTS_URL`, `VA_TTS_REF_AUDIO`, `VA_TTS_SAMPLE_RATE=48000`. One request per container: a second simultaneous lesson starts another container |
-| LLM | LLM module (Railway), to be connected | `VA_LLM_BASE_URL`, `VA_LLM_API_KEY`, `VA_LLM_MODEL` |
+| LLM | LLM module (Railway) | `VA_LLM_BASE_URL`, `VA_LLM_API_KEY` |
 
 ## Checks
 
@@ -109,7 +111,35 @@ The script runs every step even after a failure, prints a summary, and exits non
 
 ## Architecture
 
-### Pipeline
+### Session kinds
+
+The client's request data (`requestData` / `body`) picks the session:
+
+| `mode` | Session |
+| --- | --- |
+| `stt` | Listen only (dictation): transcripts go back to the client |
+| `lesson` | The PPP lesson flow below (needs an OpenAI-compatible LLM with tool calling) |
+| anything else | A conversation whose turns the LLM module writes |
+
+### Conversation pipeline (LLM module)
+
+```text
+transport.input ─► MicGate ─► LessonSTTService ─► user aggregator ─► ConversationTurnProcessor
+                                                                            │
+transport.output ◄──────────── BilingualTTSService ◄────────────────────────┘
+```
+
+The LLM module keeps the persona, prompts, safety check and conversation history; the engine only sends the learner's words and speaks what comes back.
+
+1. When the client connects, `ConversationTurnProcessor` opens a session (`POST /sessions`: `persona_id` (the request's, else the first of `GET /personas`), mode `scenario` with `scenario_id`, or `free_chat`, and the learner's CEFR level), or joins the one the request names in `session_id`, then runs the opening turn (no text): the bot speaks first.
+2. Each learner turn (the user aggregator's `LLMContextFrame`) becomes `POST /sessions/{id}/turns` with the transcript. The answer streams as Server-Sent Events: each `segment` (already split into `vi` / `en`, maybe `slow`) is spoken right away and sent as a `subtitle`; `board` and `mistake` go to the client; `terminal: end_lesson` ends the session once the goodbye is spoken.
+3. Barge-in cancels the turn: the engine reports the last segment it sent to TTS (`.../delivered`), then closes the stream, so the module's history keeps only what the learner heard (that last segment may have been cut off mid-way).
+4. A failed turn (the module is down, or every model provider is) says a short apology; the learner can speak again.
+5. When the session ends, a session the engine opened is closed (`POST /sessions/{id}/end`); one the host backend opened is left to the host.
+
+**Who the learner is.** The request is not authenticated yet (see Roadmap), and the engine's key may act for any learner, so the engine never takes a `user_id` from the client. In production the host backend opens the session for the signed-in learner (with its own key) and the client passes the `session_id`; without one, the engine opens a session for the demo user `voice-demo` (accepted by the module's local server; a production deployment needs a real user, hence a `session_id`). The LLM module currently opens sessions on its text channel, since its voice prompt is not written yet.
+
+### Lesson pipeline
 
 Each lesson session is one linear Pipecat pipeline:
 
@@ -181,6 +211,8 @@ The worker prepends an `RTVIProcessor` automatically; it exchanges events with t
 
 Use `@pipecat-ai/client-js` (or the React SDK): `DailyTransport` with `startBotAndConnect({endpoint: '<host>/start', requestData: {transport: 'daily', createDailyRoom: true, body}})`, or `SmallWebRTCTransport` with `/api/offer` for local development.
 
+Request data (`body` for `/start`, `request_data` for `/api/offer`) read by conversation sessions: `session_id` (a session the host backend opened in the LLM module; recommended), or, to let the engine open one, `scenario` (scenario id; omitted = free chat), `level` (`A1`–`C2`) and `persona_id` (default: the first published one). `mode` picks the session kind (see [Session kinds](#session-kinds)).
+
 | Endpoint | Purpose |
 | --- | --- |
 | `POST /start` | Body `{transport: "daily", createDailyRoom: true, body: {...}}` → `{dailyRoom, dailyToken, sessionId}`; the bot joins the room and the browser joins with the token. Errors: `400 unsupported_transport`, `503 daily_not_configured` / `capacity_exceeded`, `502 daily_unavailable` |
@@ -208,6 +240,7 @@ The `/start` and `/api/offer` bodies and answer shapes are fixed by the Pipecat 
 | `assessment` | `target, words[{word, score, error}], accuracy, attempt` | `TranscriptAnnotator` after each scored attempt |
 | `lesson_state` | `phase, step_id, progress` | On session start and every step change |
 | `mic_state` | `locked, reason` (`greeting`, `bot_speaking`, `your_turn`) | `MicGate`. Disable the talk button while `locked` is true |
+| `mistake` | `kind, original, corrected, explanation` | `ConversationTurnProcessor`, when the LLM module notes a mistake in a conversation |
 
 Use `subtitle` for captions rather than RTVI's built-in bot-text events: the built-in ones contain the language tags.
 
@@ -225,10 +258,10 @@ Use `subtitle` for captions rather than RTVI's built-in bot-text events: the bui
 │   ├── config/settings.py         VA_* settings (pydantic-settings)
 │   ├── core/                      pure logic: models, tag_parser, language_detect, criteria, annotation
 │   ├── session/                   turn_context, lesson data model, demo_lesson
-│   ├── adapters/                  base.py (Protocols, AdapterError), http.py (shared Modal transport),
+│   ├── adapters/                  base.py (Protocols, AdapterError), http.py (shared Modal transport), conversation.py (LLM module client),
 │   │                              warmup.py (wake-ups, keep-warm), voice.py (reference voice clips), factory.py (real vs fake per service), fakes.py
 │   ├── services/                  lesson_stt, bilingual_tts, audio_cache, llm
-│   ├── processors/                mic_gate, lang_tag_parser, transcript_annotator
+│   ├── processors/                mic_gate, lang_tag_parser, transcript_annotator, conversation_turns
 │   ├── flows/                     lesson_flow, prompts
 │   └── rtvi/messages.py           event models
 └── tests/                         mirrors src/
@@ -304,9 +337,9 @@ Pipecat changes its API often. Keep the minor version pinned (`pipecat-ai==1.14.
 - **TTS** must stream audio as it is generated (NDJSON lines, flushed one by one) and stop when the client disconnects.
 - **Keep-warm.** A container is scaled down after a short idle window (30 s for TTS), and the next sentence would wait for a cold start. While a lesson runs, the engine pings each endpoint that has been idle for `VA_KEEP_WARM_INTERVAL_S`. It never pings an endpoint that is busy, since with one request per container a ping during synthesis could start a second container. Containers keep running (and billing) for the whole lesson, then scale down once the last lesson ends.
 
-### LLM gateway
+### LLM module
 
-- The gateway must expose the OpenAI Chat Completions API with streaming and tool calling.
+- Set `VA_LLM_BASE_URL` to the module's root (its routes are `/sessions`, `/personas`, ...), without `/v1`.
 - On Railway, use the public domain: a sleeping service is not woken by `*.railway.internal` traffic.
 - It is woken together with the Modal endpoints when a new session starts (`VA_WARMUP_ON_OFFER`).
 

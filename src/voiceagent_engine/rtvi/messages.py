@@ -72,7 +72,19 @@ class MicStateEvent(BaseModel):
     reason: str
 
 
-ServerEvent = SubtitleEvent | BoardEvent | AssessmentEvent | LessonStateEvent | MicStateEvent
+class MistakeEvent(BaseModel):
+    """A mistake the LLM module noted in the user's last message."""
+
+    type: Literal["mistake"] = "mistake"
+    kind: str  # pronunciation, grammar, vocabulary, spelling
+    original: str
+    corrected: str
+    explanation: str
+
+
+ServerEvent = (
+    SubtitleEvent | BoardEvent | AssessmentEvent | LessonStateEvent | MicStateEvent | MistakeEvent
+)
 
 
 def server_message(event: ServerEvent) -> RTVIServerMessageFrame:

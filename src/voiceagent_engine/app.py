@@ -22,11 +22,18 @@ from pipecat.transports.smallwebrtc.request_handler import (
 from pydantic import BaseModel, ValidationError
 
 from voiceagent_engine.adapters.base import AdapterError
+from voiceagent_engine.adapters.conversation import SessionRequest, session_request
 from voiceagent_engine.adapters.daily_rooms import RoomFactory, daily_room_factory
 from voiceagent_engine.adapters.factory import check_config
 from voiceagent_engine.adapters.http import ModelHttp
 from voiceagent_engine.adapters.warmup import Warmer
-from voiceagent_engine.bot import daily_transport, run_bot, run_listen_bot, smallwebrtc_transport
+from voiceagent_engine.bot import (
+    daily_transport,
+    run_bot,
+    run_conversation_bot,
+    run_listen_bot,
+    smallwebrtc_transport,
+)
 from voiceagent_engine.config.settings import ConfigError, Settings, get_settings
 from voiceagent_engine.core.models import Lang
 from voiceagent_engine.services.listen_stt import parse_language
@@ -37,6 +44,11 @@ logger = logging.getLogger(__name__)
 SessionRunner = Callable[[BaseTransport, Settings, ModelHttp], Awaitable[None]]
 # Listen-only session (dictation, request mode "stt"): also gets the STT language.
 ListenRunner = Callable[[BaseTransport, Settings, ModelHttp, Lang | None], Awaitable[None]]
+# Conversation through the LLM module: also gets which session to talk in.
+ConversationRunner = Callable[[BaseTransport, Settings, ModelHttp, SessionRequest], Awaitable[None]]
+
+# Request mode that asks for the PPP lesson flow instead of a conversation.
+LESSON_MODE = "lesson"
 
 
 class CapacityError(Exception):
@@ -115,16 +127,25 @@ def create_app(
     http_transport: httpx.AsyncBaseTransport | None = None,
     room_factory: RoomFactory | None = None,
     listen_runner: ListenRunner = run_listen_bot,
+    conversation_runner: ConversationRunner = run_conversation_bot,
 ) -> FastAPI:
-    """Build the FastAPI app (the last three arguments are for tests)."""
+    """Build the FastAPI app (the arguments after ``settings`` are for tests)."""
     settings = settings or get_settings()
     create_room = room_factory or daily_room_factory(settings)
 
     def make_session(transport: BaseTransport, data: dict[str, Any] | None) -> Awaitable[None]:
-        """A lesson, or a listen-only session when the client asks for mode "stt"."""
+        """Pick the session kind from the client's request data.
+
+        Mode "stt": listen only. Mode "lesson": the PPP lesson flow (it needs an
+        OpenAI-compatible LLM with tool calling). Anything else: a conversation whose
+        turns the LLM module writes.
+        """
         data = data or {}
-        if data.get("mode") == "stt":
+        mode = data.get("mode")
+        if mode == "stt":
             return listen_runner(transport, settings, http, parse_language(data.get("language")))
+        if mode != LESSON_MODE:
+            return conversation_runner(transport, settings, http, session_request(data))
         return session_runner(transport, settings, http)
 
     webrtc = SmallWebRTCRequestHandler()

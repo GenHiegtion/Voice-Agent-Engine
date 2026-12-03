@@ -188,6 +188,18 @@ class ModelHttp:
             return response
         raise AssertionError("unreachable")  # the loop always returns or raises
 
+    async def get(self, endpoint: ModelEndpoint, *, path: str = "") -> httpx.Response:
+        """GET ``endpoint.url + path``; return a successful response or raise AdapterError."""
+        url = endpoint.url + path
+        try:
+            with self._track(endpoint):
+                response = await self._client.get(url, headers=auth_headers(endpoint))
+        except httpx.HTTPError as e:
+            raise AdapterError(f"{endpoint.name}: GET {url} failed: {e!r}") from e
+        if response.is_error:
+            raise AdapterError(f"{endpoint.name}: HTTP {response.status_code} from GET {url}")
+        return response
+
     async def stream(
         self,
         endpoint: ModelEndpoint,

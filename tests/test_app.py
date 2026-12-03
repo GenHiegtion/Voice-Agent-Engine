@@ -64,7 +64,7 @@ def test_start_creates_room_and_starts_bot_in_it() -> None:
     async def runner(transport: object, settings: Settings, http: object) -> None:
         started.append(transport)
 
-    body = {"transport": "daily", "createDailyRoom": True, "body": {"level": "A2"}}
+    body = {"transport": "daily", "createDailyRoom": True, "body": {"mode": "lesson"}}
     with daily_client(make_room, runner) as c:
         response = c.post("/start", json=body)
         health = c.get("/health").json()
@@ -136,3 +136,35 @@ def test_start_mode_stt_runs_listen_only_session_with_language() -> None:
             response = c.post("/start", json={"transport": "daily", "body": body})
             assert response.status_code == 200
     assert heard == [Lang.EN, None]
+
+
+def test_start_goes_to_llm_module_unless_lesson_or_stt_is_asked() -> None:
+    from voiceagent_engine.adapters.conversation import DEMO_USER_ID, SessionRequest
+
+    conversations: list[object] = []
+    lessons: list[object] = []
+
+    async def run_conversation(
+        transport: object, settings: Settings, http: object, request
+    ) -> None:
+        conversations.append(request)
+
+    async def run_lesson(transport: object, settings: Settings, http: object) -> None:
+        lessons.append(transport)
+
+    settings = Settings(_env_file=None, warmup_on_offer=False)
+    app = create_app(
+        settings,
+        session_runner=run_lesson,
+        room_factory=make_room,
+        conversation_runner=run_conversation,
+    )
+    with TestClient(app) as c:
+        body = {"level": "A2", "scenario": "cafe-order", "ui_lang": "vi", "user_id": "other"}
+        assert c.post("/start", json={"transport": "daily", "body": body}).status_code == 200
+        lesson = {"mode": "lesson"}
+        assert c.post("/start", json={"transport": "daily", "body": lesson}).status_code == 200
+    assert conversations == [
+        SessionRequest(user_id=DEMO_USER_ID, scenario_id="cafe-order", cefr="A2")
+    ]
+    assert len(lessons) == 1
