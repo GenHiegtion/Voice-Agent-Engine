@@ -73,8 +73,8 @@ async def test_ptt_press_and_release_emit_turn_frames_after_tail() -> None:
     assert not of_type(down, RTVIClientMessageFrame)
 
 
-async def test_practice_lock_drops_audio_and_ignores_ptt_while_bot_speaks() -> None:
-    turn = TurnContext(practice_lock=True)
+async def test_lock_while_bot_speaks_drops_audio_and_ignores_ptt_while_bot_speaks() -> None:
+    turn = TurnContext(lock_while_bot_speaks=True)
     down, _ = await run_test(
         gate(turn),
         frames_to_send=[*greeting(), BotStartedSpeakingFrame(), audio(), ptt("ptt_start")],
@@ -85,7 +85,7 @@ async def test_practice_lock_drops_audio_and_ignores_ptt_while_bot_speaks() -> N
     assert mic_states(down) == [False, True, True]
 
 
-async def test_without_practice_lock_bot_speech_does_not_lock() -> None:
+async def test_without_lock_while_bot_speaks_bot_speech_does_not_lock() -> None:
     down, _ = await run_test(
         gate(), frames_to_send=[*greeting(), BotStartedSpeakingFrame(), audio()]
     )

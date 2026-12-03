@@ -48,7 +48,7 @@ def build_clients(
 ) -> ModelClients:
     """Fake client for every service without a URL; real client otherwise.
 
-    ``voice`` is the lesson's voice; None uses the configured default.
+    ``voice`` is the session's voice; None uses the configured default.
     """
     check_config(settings)
     stt_ep = settings.model_endpoint("stt")

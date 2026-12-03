@@ -43,6 +43,6 @@ def default_voice(settings: Settings) -> VoiceProfile:
     if settings.tts_ref_audio is None:
         raise ConfigError(
             "VA_TTS_URL is set but VA_TTS_REF_AUDIO is not: the voice-cloning TTS service "
-            "needs a default voice for lessons that bring none"
+            "needs a default voice for sessions that bring none"
         )
     return load_voice(settings.tts_ref_audio, settings.tts_ref_text)

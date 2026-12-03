@@ -44,7 +44,7 @@ def test_reset_for_node_clears_exercise() -> None:
     turn = TurnContext()
     turn.start_repeat("s1", "I have three books.", CRITERIA)
     turn.record_attempt(85)
-    turn.reset_for_node(practice_lock=True)
+    turn.reset_for_node(lock_while_bot_speaks=True)
     assert turn.mode is Mode.OPEN
     assert turn.completed_items == {}
-    assert turn.practice_lock
+    assert turn.lock_while_bot_speaks

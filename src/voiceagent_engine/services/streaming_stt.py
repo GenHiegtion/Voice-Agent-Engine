@@ -24,7 +24,7 @@ from websockets.protocol import State
 from voiceagent_engine.adapters.http import auth_headers
 from voiceagent_engine.config.settings import ModelEndpoint
 from voiceagent_engine.core.models import Lang
-from voiceagent_engine.services.lesson_stt import to_language
+from voiceagent_engine.services.turn_stt import to_language
 
 logger = logging.getLogger(__name__)
 

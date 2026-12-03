@@ -12,7 +12,7 @@ class Lang(StrEnum):
 
 
 class Mode(StrEnum):
-    """What the backend is waiting for from the learner."""
+    """What the backend is waiting for from the user."""
 
     OPEN = "open"
     REPEAT = "repeat"
@@ -71,10 +71,10 @@ class PronResult:
 
 @dataclass(frozen=True)
 class RecognitionResult:
-    """Everything LessonSTTService learned about one learner turn.
+    """Everything TurnSTTService learned about one user turn.
 
     ``mode`` is what the backend was waiting for; ``effective_mode`` is how the
-    turn is actually treated (OPEN when the learner switched to Vietnamese).
+    turn is actually treated (OPEN when the user switched to Vietnamese).
     """
 
     stt: SttResult

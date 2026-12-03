@@ -6,12 +6,12 @@ from voiceagent_engine.core.models import Lang, Segment
 from voiceagent_engine.core.tag_parser import TagParser
 
 RESPONSE = (
-    '<vi>Em nghe cô đọc nhé: </vi><en slow="true">I have three books.</en><vi>Em thử nhé!</vi>'
+    '<vi>Bạn nghe mình đọc nhé: </vi><en slow="true">I have three books.</en><vi>Bạn thử nhé!</vi>'
 )
 EXPECTED = [
-    Segment("Em nghe cô đọc nhé:", Lang.VI),
+    Segment("Bạn nghe mình đọc nhé:", Lang.VI),
     Segment("I have three books.", Lang.EN, slow=True),
-    Segment("Em thử nhé!", Lang.VI),
+    Segment("Bạn thử nhé!", Lang.VI),
 ]
 
 
@@ -47,9 +47,9 @@ def test_feed_does_not_split_decimal_numbers() -> None:
 
 def test_flush_text_outside_tags_is_vietnamese_and_untagged() -> None:
     parser = TagParser()
-    segments = parser.feed("Chào em") + parser.flush()
-    assert segments == [Segment("Chào em", Lang.VI, untagged=True)]
-    assert parser.stats.untagged_chars == len("Chào em")
+    segments = parser.feed("Chào bạn") + parser.flush()
+    assert segments == [Segment("Chào bạn", Lang.VI, untagged=True)]
+    assert parser.stats.untagged_chars == len("Chào bạn")
 
 
 def test_flush_missing_closing_tag_keeps_language() -> None:

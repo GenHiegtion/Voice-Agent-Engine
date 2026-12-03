@@ -82,7 +82,7 @@ KEEP_WARM_CHECKS_PER_INTERVAL = 2
 async def keep_warm(
     http: ModelHttp, endpoints: list[ModelEndpoint], *, interval_s: float, timeout_s: float
 ) -> None:
-    """Ping every endpoint idle for ``interval_s`` until cancelled (run during a lesson).
+    """Ping every endpoint idle for ``interval_s`` until cancelled (run during a session).
 
     A busy endpoint is skipped: with one request per container, a ping arriving during
     synthesis could make Modal start a second container. Several sessions share the

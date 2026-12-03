@@ -13,7 +13,7 @@ from pipecat.utils.time import time_now_iso8601
 
 from voiceagent_engine.adapters.base import AdapterError, SttClient
 from voiceagent_engine.core.models import Lang
-from voiceagent_engine.services.lesson_stt import to_language
+from voiceagent_engine.services.turn_stt import to_language
 
 logger = logging.getLogger(__name__)
 

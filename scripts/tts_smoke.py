@@ -24,7 +24,7 @@ from voiceagent_engine.core.models import Lang
 logger = logging.getLogger("tts_smoke")
 
 SAMPLES = [
-    ("vi", "Chào em, hôm nay chúng ta sẽ học cách gọi đồ uống bằng tiếng Anh.", Lang.VI, 1.0),
+    ("vi", "Xin chào, hôm nay chúng ta sẽ thử một đoạn giọng nói ngắn.", Lang.VI, 1.0),
     ("en", "I would like a cup of coffee, please.", Lang.EN, 1.0),
     ("en_slow", "I would like a cup of coffee, please.", Lang.EN, 0.75),
 ]

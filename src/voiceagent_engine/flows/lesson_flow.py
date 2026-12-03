@@ -109,7 +109,7 @@ class LessonFlow:
         """Reset exercise state synchronously, before the new node's LLM call."""
         self._step = step
         self._recorded_items.clear()
-        self._turn.reset_for_node(practice_lock=step.phase is Phase.PRACTICE)
+        self._turn.reset_for_node(lock_while_bot_speaks=step.phase is Phase.PRACTICE)
 
     def lesson_state_event(self) -> LessonStateEvent:
         """Progress event for the current step."""

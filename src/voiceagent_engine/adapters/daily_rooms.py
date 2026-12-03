@@ -1,4 +1,4 @@
-"""Create a temporary Daily room (and a meeting token) for one lesson session."""
+"""Create a temporary Daily room (and a meeting token) for one session."""
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass

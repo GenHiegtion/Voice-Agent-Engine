@@ -101,15 +101,15 @@ class Settings(BaseSettings):
     # A cold TTS container (model load on a GPU) takes about 100 s to answer.
     warmup_timeout_s: float = 180.0
     warmup_min_interval_s: float = 30.0
-    # While a lesson runs, ping each Modal endpoint that has been idle this long, so its
-    # container is not scaled down while the learner thinks (0 = off). Must stay below
+    # While a session runs, ping each Modal endpoint that has been idle this long, so its
+    # container is not scaled down while the user thinks (0 = off). Must stay below
     # the endpoint's scale-down window (30 s for the TTS service).
     keep_warm_interval_s: float = 15.0
 
     # Audio
     # Must equal what the TTS server produces: the voice-cloning service streams 48000.
     tts_sample_rate: int = 48000
-    # Default voice, used when a lesson brings none: a reference clip (1–30 s,
+    # Default voice, used when a session brings none: a reference clip (1–30 s,
     # any format ffmpeg reads) and, optionally, the words spoken in it.
     tts_ref_audio: Path | None = None
     tts_ref_text: str | None = None
@@ -130,7 +130,7 @@ class Settings(BaseSettings):
     stt_ttfb_timeout_s: float = 6.0
     pron_timeout_s: float = 4.0
     filler_delay_s: float = 0.8
-    filler_text: str = "Để cô nghe lại nhé."
+    filler_text: str = "Để mình nghe lại nhé."
 
     @model_validator(mode="after")
     def _modal_tokens_are_complete(self) -> "Settings":
