@@ -24,6 +24,15 @@ def test_health_reports_capacity() -> None:
     assert response.json() == {"status": "ok", "active_sessions": 0, "max_sessions": 2}
 
 
+def test_client_page_is_served_and_posts_offers_to_this_engine() -> None:
+    with client(max_sessions=1) as c:
+        response = c.get("/client")
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/html")
+    assert "endpoint: '/api/offer'" in response.text
+    assert "ptt_start" in response.text and "ptt_end" in response.text
+
+
 def test_offer_when_full_returns_503_error_envelope() -> None:
     with client(max_sessions=0) as c:
         response = c.post("/api/offer", json={"sdp": "v=0", "type": "offer"})

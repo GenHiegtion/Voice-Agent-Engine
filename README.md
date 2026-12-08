@@ -24,7 +24,8 @@ This is a working skeleton:
 | Pipeline, turn taking, mic lock, language routing, lesson flow, HTTP signalling | Implemented and unit-tested |
 | LLM module | Connected (`VA_LLM_BASE_URL`, `VA_LLM_API_KEY`): conversation sessions send each learner turn to it and speak the streamed answer (`adapters/conversation.py`, `processors/conversation_turns.py`). Tested against the module running locally offline |
 | Lesson flow LLM | The PPP lesson flow (`mode: "lesson"`) still expects an OpenAI-compatible endpoint with tool calling (Pipecat Flows), which the LLM module is not |
-| STT, pronunciation scoring (speech service), TTS (voice-cloning service) | Real clients in `adapters/model_clients.py`, used when the URL is set; fakes otherwise. Not yet tested against the live servers |
+| STT, pronunciation scoring (speech service), TTS (voice-cloning service) | Real clients in `adapters/model_clients.py`, used when the URL is set; fakes otherwise. STT and TTS wake and answer on the live servers; a full turn needs a learner the deployed LLM module knows |
+| Pipeline test tools | `scripts/pipeline_smoke.py` (one turn without a browser) and the `/client` page (push-to-talk, subtitles) |
 | Lesson loading, session token check, per-turn logging, checkpoints, quick-action buttons, `set_vi_level`, Examiner | Not started (see [Roadmap](#roadmap)) |
 
 With the fakes, STT returns an empty transcript and TTS plays a beep whose length follows the sentence (330 Hz for Vietnamese, 440 Hz for English). You can connect a client and hear the bot's turns, but the user is not understood yet.
@@ -108,6 +109,27 @@ scripts/check.sh --all      # also run tests marked @pytest.mark.integration
 ```
 
 The script runs every step even after a failure, prints a summary, and exits non-zero if anything failed. When it exits (even on failure or Ctrl+C) it deletes `__pycache__`, `.pytest_cache`, `.ruff_cache`, `*.egg-info`, `build/` and `dist/` from the project; `.venv` is kept. Pytest is also configured never to write `.pytest_cache` (`addopts = "-p no:cacheprovider"`).
+
+## Testing the whole pipeline
+
+Two tools run STT → LLM module → TTS against the services in `.env`. A deployed LLM module only knows the host application's learners, so it refuses the demo user (`user_not_found`). There, give a `session_id` the host backend opened, or (from the script only) a learner id from the host; the demo user works with a module running locally.
+
+**Without a browser** (`scripts/pipeline_smoke.py`): wakes every service, opens a session and speaks the bot's opening turn, transcribes a learner clip, sends it as a turn and speaks the reply. It logs what the bot said, the mistakes it noted, and the time of each stage, including the time from the end of the learner's speech to the first bot audio. The WAV files go to `--out`.
+
+```bash
+uv run python scripts/pipeline_smoke.py --user-id <learner id> --level A2         # synthesizes the learner's sentence with TTS
+uv run python scripts/pipeline_smoke.py --session-id <id> --input me.wav          # joins a session, your own 16-bit WAV
+uv run python scripts/pipeline_smoke.py --say "I go to school yesterday." --no-opening --user-id <learner id>
+```
+
+**In a browser** (`GET /client`): start the engine, open <http://localhost:7860/client>, fill in the session id (or scenario and level), press **Connect**, then hold the talk button or Space while you speak. The page plays the bot, shows your transcript, the bot's subtitles coloured by language, noted mistakes and the mic lock. It loads the Pipecat client SDK from esm.sh, at the versions the host web app uses.
+
+```bash
+uv run voiceagent-engine                       # push-to-talk (VA_INPUT_MODE=ptt in .env)
+VA_INPUT_MODE=vad uv run voiceagent-engine     # hands-free, as the host web app connects today
+```
+
+Allow the microphone when the browser asks; `localhost` counts as a secure origin, another host needs HTTPS. Use headphones in `vad` mode, so the bot does not hear itself.
 
 ## Architecture
 
@@ -219,6 +241,7 @@ Request data (`body` for `/start`, `request_data` for `/api/offer`) read by conv
 | `POST /api/offer` | SDP offer → answer (`{sdp, type, pc_id}`). Body: `{sdp, type, pc_id?, restart_pc?, request_data?}`. `503 {"error": {"code": "capacity_exceeded", ...}}` when all session slots are taken |
 | `PATCH /api/offer` | Trickled ICE candidates: `{pc_id, candidates: [{candidate, sdp_mid, sdp_mline_index}]}` |
 | `GET /health` | `{status, active_sessions, max_sessions}` |
+| `GET /client` | Development test page (see [Testing the whole pipeline](#testing-the-whole-pipeline)) |
 
 The `/start` and `/api/offer` bodies and answer shapes are fixed by the Pipecat client SDK, which is why they do not use the service's error envelope for success responses.
 
@@ -252,8 +275,11 @@ Use `subtitle` for captions rather than RTVI's built-in bot-text events: the bui
 ├── uv.lock
 ├── .env.example
 ├── scripts/check.sh               all checks + cache cleanup
+├── scripts/tts_smoke.py           TTS alone: a few sentences to WAV
+├── scripts/pipeline_smoke.py      one turn through STT, the LLM module and TTS
 ├── src/voiceagent_engine/
 │   ├── app.py                     FastAPI app, session limiter, `voiceagent-engine` entrypoint
+│   ├── static/client.html         the /client test page
 │   ├── bot.py                     builds and runs the pipeline for one session
 │   ├── config/settings.py         VA_* settings (pydantic-settings)
 │   ├── core/                      pure logic: models, tag_parser, language_detect, criteria, annotation
@@ -351,7 +377,7 @@ SmallWebRTC (`/api/offer`) is peer-to-peer over UDP, so it is for local developm
 
 ## Roadmap
 
-1. Test the real clients against the live servers; `verbatim` STT; load each lesson's voice clip from the main backend; a browser test page with a push-to-talk button.
+1. Test the real clients against the live servers with a known learner; `verbatim` STT; load each lesson's voice clip from the main backend.
 2. A full-pipeline test with a scripted LLM, to check that the filler `TTSSpeakFrame` passes the user aggregator and the transcript that follows is not dropped.
 3. Load the lesson session, persona and recent mistakes from the main backend; verify the session token in `request_data`.
 4. `SessionRecorder`: per-turn transcript, scores and per-stage latency to the main backend; checkpoints for reconnecting at the right step.
