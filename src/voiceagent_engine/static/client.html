@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VoiceAgent Engine · test client</title>
+<!-- Development page: talks to this engine over SmallWebRTC (POST /api/offer). The Pipecat
+     client SDK is loaded from esm.sh at the versions the host web app uses. -->
+<script type="importmap">
+{
+  "imports": {
+    "@pipecat-ai/client-js": "https://esm.sh/@pipecat-ai/client-js@1.16.0",
+    "@pipecat-ai/small-webrtc-transport": "https://esm.sh/@pipecat-ai/small-webrtc-transport@1.11.2?external=@pipecat-ai/client-js"
+  }
+}
+</script>
+<style>
+  :root {
+    --bg: #f6f5f1; --panel: #fff; --ink: #1d1d1b; --muted: #6b6a65; --line: #e3e1da;
+    --en: #1f5fa8; --vi: #b4462b; --ok: #2f7a3d; --warn: #9a6a00; --bad: #b3261e;
+    font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--ink); background: var(--bg);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #161615; --panel: #201f1d; --ink: #ecebe6; --muted: #9a988f; --line: #34322e;
+      --en: #7fb0ea; --vi: #f0937a; --ok: #7fcf8c; --warn: #e3b54f; --bad: #f2827a; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; }
+  main { max-width: 880px; margin: 0 auto; padding: 24px 20px 48px; display: grid; gap: 16px; }
+  h1 { font-size: 18px; margin: 0; }
+  header { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
+  form { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+  label { display: grid; gap: 4px; font-size: 13px; color: var(--muted); }
+  input, select { font: inherit; color: inherit; background: transparent; border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; }
+  .row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  button { font: inherit; border: 1px solid var(--line); background: var(--panel); color: inherit; border-radius: 8px; padding: 8px 14px; cursor: pointer; }
+  button:disabled { opacity: .45; cursor: default; }
+  button.primary { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+  #talk { width: 100%; padding: 18px; font-size: 16px; user-select: none; touch-action: none; }
+  #talk.held { background: var(--ok); border-color: var(--ok); color: #fff; }
+  .status { font-size: 13px; color: var(--muted); }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); margin-right: 6px; }
+  .dot.live { background: var(--ok); } .dot.connecting { background: var(--warn); } .dot.error { background: var(--bad); }
+  #log { display: grid; gap: 8px; max-height: 52vh; overflow-y: auto; }
+  .line { display: grid; grid-template-columns: 64px 1fr; gap: 10px; align-items: baseline; }
+  .who { font-size: 12px; color: var(--muted); text-transform: lowercase; }
+  .seg-en { color: var(--en); } .seg-vi { color: var(--vi); }
+  .seg-slow { font-style: italic; }
+  .interim { color: var(--muted); }
+  .note { font-size: 13px; color: var(--muted); }
+  .fix { font-size: 13px; border-left: 3px solid var(--warn); padding-left: 8px; }
+  .err { color: var(--bad); }
+  .legend { font-size: 12px; color: var(--muted); }
+  @media (max-width: 640px) { form { grid-template-columns: 1fr 1fr; } }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>VoiceAgent Engine · test client</h1>
+    <span class="status"><span id="dot" class="dot"></span><span id="state">idle</span></span>
+  </header>
+
+  <section class="panel">
+    <form id="opts" autocomplete="off">
+      <label>Session id <input name="session_id" placeholder="opened by the host"></label>
+      <label>Scenario <input name="scenario" placeholder="empty = free chat"></label>
+      <label>Persona <input name="persona_id" placeholder="default persona"></label>
+      <label>Level
+        <select name="level">
+          <option value="">—</option><option>A1</option><option selected>A2</option><option>B1</option>
+          <option>B2</option><option>C1</option><option>C2</option>
+        </select>
+      </label>
+    </form>
+    <p class="note">With a session id the engine joins that LLM-module session; without one it opens a session for the demo user.</p>
+    <div class="row">
+      <button id="connect" class="primary">Connect</button>
+      <button id="disconnect" disabled>Disconnect</button>
+      <span id="mic" class="status"></span>
+    </div>
+  </section>
+
+  <section class="panel">
+    <button id="talk" disabled>Hold to talk (or hold Space)</button>
+    <p class="note">Push-to-talk needs <code>VA_INPUT_MODE=ptt</code>. With <code>vad</code> just speak; the button is ignored.</p>
+  </section>
+
+  <section class="panel">
+    <div class="row" style="justify-content: space-between; margin-bottom: 8px">
+      <strong>Conversation</strong>
+      <span class="legend"><span class="seg-en">English</span> · <span class="seg-vi">Tiếng Việt</span> · <span class="seg-slow">slow</span></span>
+    </div>
+    <div id="log"></div>
+  </section>
+</main>
+
+<script type="module">
+import { PipecatClient, RTVIEvent } from '@pipecat-ai/client-js'
+import { SmallWebRTCTransport } from '@pipecat-ai/small-webrtc-transport'
+
+const $ = (id) => document.getElementById(id)
+const log = $('log')
+const audio = new Audio()
+audio.autoplay = true
+
+let client = null
+let interim = null // the line showing the learner's words while they are still being recognised
+let botLine = null // the bot line that subtitles of the current turn are appended to
+let held = false
+
+function setState(state, detail = '') {
+  $('state').textContent = detail ? `${state}: ${detail}` : state
+  $('dot').className = `dot ${state}`
+  const live = state === 'live' || state === 'connecting'
+  $('connect').disabled = live
+  $('disconnect').disabled = !live
+  $('talk').disabled = state !== 'live'
+  if (state !== 'live') release()
+}
+
+function addLine(who, className = '') {
+  const row = document.createElement('div')
+  row.className = 'line'
+  const label = document.createElement('span')
+  label.className = 'who'
+  label.textContent = who
+  const body = document.createElement('div')
+  body.className = className
+  row.append(label, body)
+  log.append(row)
+  log.scrollTop = log.scrollHeight
+  return body
+}
+
+function say(who, text, className) {
+  addLine(who, className).textContent = text
+}
+
+function onServerMessage(data) {
+  switch (data?.type) {
+    case 'subtitle': {
+      if (!botLine) botLine = addLine('bot')
+      const seg = document.createElement('span')
+      seg.className = `seg-${data.lang}${data.slow ? ' seg-slow' : ''}`
+      seg.textContent = `${data.text} `
+      botLine.append(seg)
+      log.scrollTop = log.scrollHeight
+      break
+    }
+    case 'mistake':
+      say('fix', `${data.original} → ${data.corrected}${data.explanation ? ` — ${data.explanation}` : ''}`, 'fix')
+      break
+    case 'board':
+      say('board', [data.text, data.ipa && `/${data.ipa}/`, data.note].filter(Boolean).join('  '), 'note')
+      break
+    case 'mic_state':
+      $('mic').textContent = data.locked ? `mic locked (${data.reason})` : 'mic open'
+      break
+    default:
+      say('event', JSON.stringify(data), 'note')
+  }
+}
+
+function onUserTranscript({ text, final }) {
+  if (!interim) interim = addLine('you', 'interim')
+  interim.textContent = text
+  if (final) {
+    interim.className = ''
+    interim = null
+    botLine = null // the next subtitles answer this line
+  }
+}
+
+async function connect() {
+  const form = new FormData($('opts'))
+  const requestData = {}
+  for (const [key, value] of form) if (String(value).trim()) requestData[key] = String(value).trim()
+  log.replaceChildren()
+  interim = botLine = null
+  setState('connecting')
+  client = new PipecatClient({
+    transport: new SmallWebRTCTransport(),
+    enableMic: true,
+    enableCam: false,
+    callbacks: {
+      onTransportStateChanged: (s) => {
+        if (s === 'ready') setState('live')
+        else if (s === 'disconnected') setState('idle')
+        else if (s === 'error') setState('error', 'transport')
+        else setState('connecting')
+      },
+      onServerMessage,
+      onUserTranscript,
+      onBotStartedSpeaking: () => ($('state').textContent = 'live: bot speaking'),
+      onBotStoppedSpeaking: () => ($('state').textContent = 'live'),
+      onError: (m) => say('error', String(m?.data?.message ?? m?.data ?? 'bot error'), 'err'),
+    },
+  })
+  client.on(RTVIEvent.TrackStarted, (track, participant) => {
+    if (participant?.local || track.kind !== 'audio') return
+    audio.srcObject = new MediaStream([track])
+  })
+  try {
+    await client.connect({ webrtcRequestParams: { endpoint: '/api/offer', requestData } })
+  } catch (e) {
+    setState('error', String(e?.message ?? e))
+  }
+}
+
+function disconnect() {
+  release()
+  client?.disconnect()
+  client = null
+  setState('idle')
+}
+
+function press() {
+  if (held || !client || $('talk').disabled) return
+  held = true
+  $('talk').classList.add('held')
+  client.sendClientMessage('ptt_start')
+}
+
+function release() {
+  if (!held) return
+  held = false
+  $('talk').classList.remove('held')
+  client?.sendClientMessage('ptt_end')
+}
+
+$('connect').addEventListener('click', connect)
+$('disconnect').addEventListener('click', disconnect)
+$('talk').addEventListener('pointerdown', (e) => (e.preventDefault(), press()))
+$('talk').addEventListener('pointerup', release)
+$('talk').addEventListener('pointerleave', release)
+$('talk').addEventListener('pointercancel', release)
+const typing = (e) => e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement
+addEventListener('keydown', (e) => { if (e.code === 'Space' && !e.repeat && !typing(e)) (e.preventDefault(), press()) })
+addEventListener('keyup', (e) => { if (e.code === 'Space' && !typing(e)) (e.preventDefault(), release()) })
+addEventListener('blur', release)
+addEventListener('beforeunload', () => client?.disconnect())
+</script>
+</body>
+</html>

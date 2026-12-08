@@ -4,13 +4,14 @@ import logging
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 
 import httpx
 import uvicorn
 from fastapi import BackgroundTasks, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pipecat.transports.base_transport import BaseTransport
 from pipecat.transports.smallwebrtc.connection import SmallWebRTCConnection
 from pipecat.transports.smallwebrtc.request_handler import (
@@ -49,6 +50,9 @@ ConversationRunner = Callable[[BaseTransport, Settings, ModelHttp, SessionReques
 
 # Request mode that asks for the PPP lesson flow instead of a conversation.
 LESSON_MODE = "lesson"
+
+# Development page that talks to this engine over SmallWebRTC (GET /client).
+CLIENT_PAGE = Path(__file__).parent / "static" / "client.html"
 
 
 class CapacityError(Exception):
@@ -183,6 +187,11 @@ def create_app(
             "active_sessions": limiter.active,
             "max_sessions": limiter.max_sessions,
         }
+
+    @app.get("/client", include_in_schema=False)
+    async def client_page() -> FileResponse:
+        """Test page: connect over SmallWebRTC, push-to-talk, subtitles by language."""
+        return FileResponse(CLIENT_PAGE, media_type="text/html")
 
     # The /start contract (body and answer shape) is fixed by the Pipecat client SDK:
     # the browser gets {dailyRoom, dailyToken, sessionId} and joins the room itself.
