@@ -8,13 +8,12 @@ from pipecat.frames.frames import (
     Frame,
     TTSAudioRawFrame,
     TTSSpeakFrame,
-    TTSTextFrame,
 )
 from pipecat.processors.frame_processor import FrameDirection
 from pipecat.services.tts_service import TTSService
 
 from voiceagent_engine.adapters.base import TtsClient
-from voiceagent_engine.core.models import Lang, parse_text_type, wrap_in_tag
+from voiceagent_engine.core.models import Lang, parse_text_type
 from voiceagent_engine.services.audio_cache import AudioCache
 
 logger = logging.getLogger(__name__)
@@ -30,9 +29,6 @@ class BilingualTTSService(TTSService):
     processed, so remembering that frame's language right before delegating to
     the base class is race-free. ``tests/services/test_bilingual_tts.py`` guards
     this assumption when upgrading Pipecat.
-
-    Spoken text is pushed back as ``TTSTextFrame`` wrapped in its language tag, so
-    the assistant context keeps the ``<vi>``/``<en>`` format the LLM must produce.
     """
 
     def __init__(
@@ -63,14 +59,6 @@ class BilingualTTSService(TTSService):
                 parsed = (Lang.VI, False)
             self._current = parsed
         await super().process_frame(frame, direction)
-
-    async def push_frame(
-        self, frame: Frame, direction: FrameDirection = FrameDirection.DOWNSTREAM
-    ) -> None:
-        """Re-wrap spoken text in its language tag before it reaches the context."""
-        if isinstance(frame, TTSTextFrame) and (parsed := parse_text_type(frame.text_type)):
-            frame.text = wrap_in_tag(frame.text, *parsed)
-        await super().push_frame(frame, direction)
 
     async def run_tts(self, text: str, context_id: str) -> AsyncGenerator[Frame, None]:
         """Synthesize one segment in its language (cache first)."""

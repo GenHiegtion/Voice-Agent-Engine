@@ -91,7 +91,6 @@ class Segment:
     text: str
     lang: Lang
     slow: bool = False
-    untagged: bool = False
 
     @property
     def text_type(self) -> str:
@@ -114,9 +113,3 @@ def parse_text_type(text_type: str | None) -> tuple[Lang, bool] | None:
         return Lang(base), slow
     except ValueError:
         return None
-
-
-def wrap_in_tag(text: str, lang: Lang, slow: bool = False) -> str:
-    """Wrap text in the language tag format the LLM is asked to produce."""
-    attrs = " slow" if slow else ""
-    return f"<{lang}{attrs}>{text}</{lang}>"

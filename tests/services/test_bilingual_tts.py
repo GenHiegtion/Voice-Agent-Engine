@@ -49,9 +49,9 @@ async def test_llm_segments_are_routed_by_language_in_order() -> None:
     ]
     spoken = [f.text for f in down if isinstance(f, TTSTextFrame)]
     assert spoken == [
-        "<vi>Bạn nghe mình đọc nhé.</vi>",
-        "<en slow>Three books.</en>",
-        "<vi>Bạn thử đi.</vi>",
+        "Bạn nghe mình đọc nhé.",
+        "Three books.",
+        "Bạn thử đi.",
     ]
 
 

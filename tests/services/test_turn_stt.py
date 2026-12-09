@@ -4,7 +4,6 @@ import pytest
 from pipecat.frames.frames import TTSSpeakFrame
 
 from voiceagent_engine.adapters.fakes import FakePronClient, FakeSttClient
-from voiceagent_engine.core.criteria import PassCriteria
 from voiceagent_engine.core.models import Lang, Mode, SttResult
 from voiceagent_engine.services.turn_stt import TurnSTTService
 from voiceagent_engine.session.turn_context import TurnContext
@@ -22,7 +21,7 @@ def service(
 ) -> TurnSTTService:
     turn = TurnContext()
     if mode is Mode.REPEAT:
-        turn.start_repeat("s1", TARGET, PassCriteria())
+        turn.start_repeat(TARGET)
     elif mode is Mode.QUESTION:
         turn.start_question("past simple")
     svc = TurnSTTService(

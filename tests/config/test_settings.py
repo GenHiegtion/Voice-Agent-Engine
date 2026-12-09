@@ -1,7 +1,7 @@
 import pytest
 from pydantic import ValidationError
 
-from voiceagent_engine.config.settings import Settings
+from voiceagent_engine.config.settings import ConfigError, Settings
 
 
 @pytest.mark.parametrize("service", ["stt", "pron", "tts"])
@@ -62,3 +62,14 @@ def test_llm_has_no_default_url_so_nothing_is_woken() -> None:
     config = Settings(_env_file=None)
     assert config.llm_base_url is None
     assert config.llm_endpoint() is None
+
+
+def test_require_llm_endpoint_needs_url_and_key() -> None:
+    with pytest.raises(ConfigError, match="VA_LLM_BASE_URL"):
+        Settings(_env_file=None).require_llm_endpoint()
+    with pytest.raises(ConfigError, match="VA_LLM_API_KEY"):
+        Settings(_env_file=None, llm_base_url="https://llm.example").require_llm_endpoint()
+    endpoint = Settings(
+        _env_file=None, llm_base_url="https://llm.example/", llm_api_key="k"
+    ).require_llm_endpoint()
+    assert endpoint.url == "https://llm.example"

@@ -64,13 +64,8 @@ class Settings(BaseSettings):
     # The LLM module on Railway: root URL (it serves /sessions, /personas, ...) and the key
     # it issued to this voice bot (X-API-Key). Conversation turns go to it. Use the public
     # *.up.railway.app domain: a sleeping Railway service is not woken by private traffic.
-    # VA_LLM_MODEL and the timeout/retry fields are only used by the lesson flow's
-    # OpenAI-compatible client.
     llm_base_url: str | None = None
     llm_api_key: SecretStr | None = None
-    llm_model: str = "default"
-    llm_request_timeout_s: float = 10.0
-    llm_retry_on_timeout: bool = True
 
     # Model servers on Modal: one multilingual model per feature, each a full
     # web-endpoint URL, possibly in a different Modal workspace with its own proxy auth
@@ -121,7 +116,7 @@ class Settings(BaseSettings):
     # VAD mode: silence that ends a speech segment (each segment is one STT call).
     vad_stop_secs: float = 0.8
     # Listen-only sessions (dictation) stream to the speech service's WS /stt/stream for
-    # live partials; false = one POST /stt per VAD segment. Lessons always use segments.
+    # live partials; false = one POST /stt per VAD segment. Conversations always use segments.
     stt_stream: bool = True
     mic_unlock_debounce_s: float = 0.3
     user_turn_stop_timeout_s: float = 8.0
@@ -164,6 +159,15 @@ class Settings(BaseSettings):
         return ModelEndpoint(
             name="llm", url=self.llm_base_url.rstrip("/"), api_key=self.llm_api_key
         )
+
+    def require_llm_endpoint(self) -> ModelEndpoint:
+        """The LLM module endpoint; ConfigError when its URL or key is missing."""
+        endpoint = self.llm_endpoint()
+        if endpoint is None:
+            raise ConfigError("VA_LLM_BASE_URL is not set; the LLM module is required")
+        if endpoint.api_key is None:
+            raise ConfigError("VA_LLM_API_KEY is not set (the key the LLM module issued)")
+        return endpoint
 
     def cors_origin_list(self) -> list[str]:
         """``cors_origins`` as a list (``["*"]`` allows any origin)."""

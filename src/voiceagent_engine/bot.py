@@ -5,7 +5,6 @@ import logging
 
 from pipecat.audio.vad.silero import SileroVADAnalyzer
 from pipecat.audio.vad.vad_analyzer import VADParams
-from pipecat.flows import FlowManager
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineParams, PipelineWorker
 from pipecat.processors.aggregators.llm_context import LLMContext
@@ -26,22 +25,15 @@ from voiceagent_engine.adapters.conversation import ConversationClient, SessionR
 from voiceagent_engine.adapters.factory import build_clients
 from voiceagent_engine.adapters.http import ModelHttp
 from voiceagent_engine.adapters.warmup import keep_warm
-from voiceagent_engine.config.settings import ConfigError, Settings
-from voiceagent_engine.core.models import Lang, Segment
-from voiceagent_engine.flows.lesson_flow import LessonFlow
+from voiceagent_engine.config.settings import Settings
+from voiceagent_engine.core.models import Lang
 from voiceagent_engine.processors.conversation_turns import ConversationTurnProcessor
-from voiceagent_engine.processors.lang_tag_parser import LangTagParser
 from voiceagent_engine.processors.mic_gate import MicGate
-from voiceagent_engine.processors.transcript_annotator import TranscriptAnnotator
-from voiceagent_engine.rtvi.messages import server_message
 from voiceagent_engine.services.audio_cache import AudioCache
 from voiceagent_engine.services.bilingual_tts import BilingualTTSService
 from voiceagent_engine.services.listen_stt import ListenSTTService
-from voiceagent_engine.services.llm import create_llm
 from voiceagent_engine.services.streaming_stt import StreamingSTTService
 from voiceagent_engine.services.turn_stt import TurnSTTService
-from voiceagent_engine.session.demo_lesson import demo_lesson
-from voiceagent_engine.session.lesson import Lesson
 from voiceagent_engine.session.turn_context import InputMode, TurnContext
 
 logger = logging.getLogger(__name__)
@@ -124,104 +116,6 @@ def keep_warm_tasks(settings: Settings, http: ModelHttp) -> list[asyncio.Task]:
     ]
 
 
-async def run_bot(
-    transport: BaseTransport,
-    settings: Settings,
-    http: ModelHttp,
-    lesson: Lesson | None = None,
-) -> None:
-    """Run one lesson session until the client disconnects, never joins, or the lesson ends."""
-    lesson = lesson or demo_lesson()  # TODO(backend): load LessonSession from the main backend
-    turn = TurnContext(input_mode=settings.input_mode)
-    # TODO(backend): the lesson brings its own uploaded voice clip.
-    clients = build_clients(settings, http, voice=lesson.voice)
-    cache = AudioCache()
-    # Pre-synthesize in the background: a cold TTS container on Modal can take tens of
-    # seconds, and the session must not wait for it. Cache misses fall back to live TTS.
-    cache_task = asyncio.create_task(
-        cache.warm(
-            [Segment(item.text, Lang.EN) for item in lesson.all_items()]
-            + [Segment(settings.filler_text, Lang.VI)],
-            clients.tts,
-            slow_rate=settings.slow_speech_rate,
-        )
-    )
-
-    mic_gate = MicGate(
-        turn=turn,
-        ptt_tail_s=settings.ptt_tail_s,
-        unlock_debounce_s=settings.mic_unlock_debounce_s,
-    )
-    stt = TurnSTTService(
-        turn=turn,
-        stt=clients.stt,
-        pron=clients.pron,
-        pron_timeout_s=settings.pron_timeout_s,
-        filler_delay_s=settings.filler_delay_s,
-        filler_text=settings.filler_text,
-        stt_ttfb_timeout=settings.stt_ttfb_timeout_s,
-    )
-    annotator = TranscriptAnnotator(turn=turn)
-    context_agg = LLMContextAggregatorPair(LLMContext(), user_params=build_user_params(settings))
-    llm = create_llm(settings)
-    lang_parser = LangTagParser()
-    tts = BilingualTTSService(
-        client=clients.tts,
-        cache=cache,
-        slow_rate=settings.slow_speech_rate,
-        sample_rate=settings.tts_sample_rate,
-    )
-
-    pipeline = Pipeline(
-        [
-            transport.input(),  # RTVIProcessor is prepended automatically by the worker
-            mic_gate,
-            stt,
-            annotator,
-            context_agg.user(),
-            llm,
-            lang_parser,
-            tts,
-            transport.output(),
-            context_agg.assistant(),
-        ]
-    )
-    worker = PipelineWorker(
-        pipeline, params=PipelineParams(enable_metrics=True, enable_usage_metrics=True)
-    )
-    flow = LessonFlow(lesson=lesson, turn=turn)
-    flow_manager = FlowManager(worker=worker, llm=llm, context_aggregator=context_agg)
-
-    @context_agg.assistant().event_handler("on_assistant_turn_stopped")
-    async def on_assistant_turn_stopped(aggregator: object, message: object) -> None:
-        await flow.on_assistant_turn_stopped(flow_manager)
-
-    @transport.event_handler("on_client_connected")
-    async def on_client_connected(transport: object, client: object) -> None:
-        logger.info("Client connected, starting lesson %s", lesson.lesson_id)
-        joined.set()
-        await flow_manager.initialize(flow.initial_node())
-        await worker.queue_frame(server_message(flow.lesson_state_event()))
-
-    @transport.event_handler("on_client_disconnected")
-    async def on_client_disconnected(transport: object, client: object) -> None:
-        logger.info("Client disconnected, parser stats: %s", lang_parser.stats)
-        await worker.cancel()
-
-    joined = asyncio.Event()
-    background = [
-        asyncio.create_task(end_if_nobody_joins(worker, joined, settings)),
-        cache_task,
-        *keep_warm_tasks(settings, http),
-    ]
-    runner = WorkerRunner(handle_sigint=False)
-    try:
-        await runner.run(worker)
-    finally:
-        for task in background:
-            task.cancel()
-
-
 async def run_listen_bot(
     transport: BaseTransport,
     settings: Settings,
@@ -273,9 +167,7 @@ async def run_conversation_bot(
     request: SessionRequest,
 ) -> None:
     """Conversation session: STT, then the LLM module writes each reply, then TTS."""
-    endpoint = settings.llm_endpoint()
-    if endpoint is None:
-        raise ConfigError("VA_LLM_BASE_URL is not set; the LLM module is required")
+    endpoint = settings.require_llm_endpoint()
     turn = TurnContext(input_mode=settings.input_mode)  # stays OPEN: one auto-detect STT call
     clients = build_clients(settings, http)
     mic_gate = MicGate(

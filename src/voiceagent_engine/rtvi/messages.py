@@ -55,15 +55,6 @@ class AssessmentEvent(BaseModel):
     attempt: int
 
 
-class LessonStateEvent(BaseModel):
-    """Lesson progress, sent when entering a node."""
-
-    type: Literal["lesson_state"] = "lesson_state"
-    phase: str
-    step_id: str
-    progress: float
-
-
 class MicStateEvent(BaseModel):
     """Whether the user may speak now."""
 
@@ -82,9 +73,7 @@ class MistakeEvent(BaseModel):
     explanation: str
 
 
-ServerEvent = (
-    SubtitleEvent | BoardEvent | AssessmentEvent | LessonStateEvent | MicStateEvent | MistakeEvent
-)
+ServerEvent = SubtitleEvent | BoardEvent | AssessmentEvent | MicStateEvent | MistakeEvent
 
 
 def server_message(event: ServerEvent) -> RTVIServerMessageFrame:
