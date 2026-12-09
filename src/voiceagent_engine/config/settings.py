@@ -109,9 +109,10 @@ class Settings(BaseSettings):
     # Must equal what the TTS server produces: the voice-cloning service streams 48000.
     tts_sample_rate: int = 48000
     # Default voice, used when a session brings none: a reference clip (1–30 s,
-    # any format ffmpeg reads), as a file path or an http(s) URL downloaded at startup,
-    # and, optionally, the words spoken in it.
+    # any format ffmpeg reads), as a file path or an http(s) URL downloaded at startup.
     tts_ref_audio: str | None = None
+    # None: Voice Cloning. The clip's exact transcript, sent as prompt_text, switches the
+    # TTS service to Ultimate Cloning (continuation) instead.
     tts_ref_text: str | None = None
     slow_speech_rate: float = 0.75
 
