@@ -68,6 +68,14 @@ class MicGate(FrameProcessor):
         """Whether user audio is currently dropped."""
         return self._locked
 
+    async def skip_greeting(self) -> None:
+        """Open the mic now: the session starts without a spoken greeting."""
+        if self._greeted:
+            return
+        self._greeted = True
+        await self._cancel_unlock()
+        await self._set_locked(False, UNLOCK_REASON)
+
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         """Filter audio, handle PTT messages and track when the bot is speaking."""
         await super().process_frame(frame, direction)

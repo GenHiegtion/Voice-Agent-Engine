@@ -109,6 +109,10 @@ class Settings(BaseSettings):
     # None: Voice Cloning. The clip's exact transcript, sent as prompt_text, switches the
     # TTS service to Ultimate Cloning (continuation) instead.
     tts_ref_text: str | None = None
+    # Personas' own voices, served by the host backend to this engine only: GET
+    # <voice_api_url>/<persona id>/clip with X-API-Key. Unset: the default voice for all.
+    voice_api_url: str | None = None
+    voice_api_key: SecretStr | None = None
     slow_speech_rate: float = 0.75
 
     # Turn taking
@@ -159,6 +163,14 @@ class Settings(BaseSettings):
             return None
         return ModelEndpoint(
             name="llm", url=self.llm_base_url.rstrip("/"), api_key=self.llm_api_key
+        )
+
+    def voice_endpoint(self) -> ModelEndpoint | None:
+        """The host's persona-voice API as an endpoint (key sent as X-API-Key), if set."""
+        if not self.voice_api_url:
+            return None
+        return ModelEndpoint(
+            name="voice", url=self.voice_api_url.rstrip("/"), api_key=self.voice_api_key
         )
 
     def require_llm_endpoint(self) -> ModelEndpoint:

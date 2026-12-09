@@ -5,13 +5,15 @@ import httpx
 import pytest
 
 from voiceagent_engine.adapters import voice as voice_module
+from voiceagent_engine.adapters.http import ModelHttp
 from voiceagent_engine.adapters.voice import (
     describe_source,
     download_clip,
     encode_voice,
     load_voice,
+    persona_voice,
 )
-from voiceagent_engine.config.settings import ConfigError
+from voiceagent_engine.config.settings import ConfigError, ModelEndpoint, Settings
 
 
 def test_encode_voice_base64_and_blank_transcript_is_none() -> None:
@@ -42,7 +44,7 @@ def test_load_voice_reads_the_file_once(tmp_path: Path) -> None:
     assert first.prompt_text == "Xin chào"
 
 
-CLIP_URL = "https://voices.example.com/teachers/emma.mp3"
+CLIP_URL = "https://voices.example.com/personas/emma.mp3"
 
 
 def serve(monkeypatch: pytest.MonkeyPatch, handler: httpx.MockTransport) -> None:
@@ -92,3 +94,41 @@ def test_load_voice_error_hides_the_url_query(monkeypatch: pytest.MonkeyPatch) -
 
 def test_describe_source_keeps_file_paths() -> None:
     assert describe_source("voices/emma.mp3") == "voices/emma.mp3"
+
+
+def voice_api(handler: object) -> tuple[ModelHttp, ModelEndpoint]:
+    """The host's persona-voice API behind a mock transport."""
+    settings = Settings(
+        _env_file=None, voice_api_url="https://web.example.com/api/personas/", voice_api_key="k"
+    )
+    http = ModelHttp.from_settings(settings, transport=httpx.MockTransport(handler))
+    endpoint = settings.voice_endpoint()
+    assert endpoint is not None
+    return http, endpoint
+
+
+async def test_persona_voice_fetches_the_clip_with_the_key() -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, content=b"ID3 persona")
+
+    http, endpoint = voice_api(handler)
+    voice = await persona_voice(http, endpoint, "lan")
+    assert voice is not None and base64.b64decode(voice.ref_audio_base64) == b"ID3 persona"
+    assert voice.prompt_text is None  # Voice Cloning, not Ultimate Cloning
+    assert str(seen[0].url) == "https://web.example.com/api/personas/lan/clip"
+    assert seen[0].headers["X-API-Key"] == "k"
+
+
+@pytest.mark.parametrize("status", [204, 401, 404, 503])
+async def test_persona_voice_falls_back_to_the_default(status: int) -> None:
+    http, endpoint = voice_api(lambda request: httpx.Response(status))
+    assert await persona_voice(http, endpoint, "lan") is None
+
+
+async def test_persona_voice_needs_a_persona_and_the_api() -> None:
+    http, endpoint = voice_api(lambda request: httpx.Response(200, content=b"clip"))
+    assert await persona_voice(http, endpoint, None) is None
+    assert await persona_voice(http, None, "lan") is None

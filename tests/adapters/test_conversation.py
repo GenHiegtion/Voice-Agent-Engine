@@ -95,6 +95,13 @@ def test_session_request_drops_invalid_values() -> None:
     assert session_request(data) == SessionRequest(user_id=DEMO_USER_ID)
 
 
+def test_session_request_greets_only_in_a_session_it_opens_unless_told() -> None:
+    assert session_request({}).greet is True
+    assert session_request({"session_id": "s-1"}).greet is False
+    assert session_request({"session_id": "s-1", "greet": True}).greet is True
+    assert session_request({"greet": "no"}).greet is True  # not a boolean: the default
+
+
 async def test_open_session_scenario_mode_with_level() -> None:
     client, seen = make_client(lambda r: httpx.Response(201, json={"session_id": "s-1"}))
     request = SessionRequest(user_id="u", persona_id="lan", scenario_id="cafe", cefr="B1")
