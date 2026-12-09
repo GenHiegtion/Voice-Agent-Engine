@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from functools import lru_cache
 
-from pydantic import SecretStr, model_validator
+from pydantic import SecretStr, ValidationError, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from voiceagent_engine.session.turn_context import InputMode
@@ -191,3 +191,13 @@ class Settings(BaseSettings):
 def get_settings() -> Settings:
     """Settings loaded once per process."""
     return Settings()
+
+
+def describe_validation_error(error: ValidationError) -> str:
+    """Field names and reasons only, never the submitted values."""
+    problems = []
+    for item in error.errors(include_input=False, include_url=False, include_context=False):
+        field = ".".join(str(part) for part in item["loc"])
+        name = f"VA_{field.upper()}" if field else "settings"
+        problems.append(f"{name}: {item['msg']}")
+    return "; ".join(problems)

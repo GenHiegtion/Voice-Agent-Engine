@@ -4,8 +4,8 @@ from pydantic import ValidationError
 
 from voiceagent_engine.adapters.base import AdapterError
 from voiceagent_engine.adapters.daily_rooms import DailyRoom
-from voiceagent_engine.app import create_app, describe_validation_error
-from voiceagent_engine.config.settings import Settings
+from voiceagent_engine.app import create_app
+from voiceagent_engine.config.settings import Settings, describe_validation_error
 
 
 async def never_called(*args: object) -> None:

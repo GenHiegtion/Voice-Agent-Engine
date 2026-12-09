@@ -223,10 +223,12 @@ Use `subtitle` for captions rather than RTVI's built-in bot-text events: only `s
 ├── scripts/tts_smoke.py           TTS alone: a few sentences to WAV
 ├── scripts/pipeline_smoke.py      one turn through STT, the LLM module and TTS
 ├── src/voiceagent_engine/
-│   ├── app.py                     FastAPI app, session limiter, `voiceagent-engine` entrypoint
+│   ├── main.py                    `voiceagent-engine` entrypoint (logging first, then the app)
+│   ├── app.py                     FastAPI app, session limiter, HTTP server
 │   ├── static/client.html         the /client test page
 │   ├── bot.py                     builds and runs the pipeline for one session
 │   ├── config/settings.py         VA_* settings (pydantic-settings)
+│   ├── config/logging.py          INFO/DEBUG to stdout, WARNING+ to stderr (hosts flag stderr as errors)
 │   ├── core/                      pure logic: models, language_detect
 │   ├── session/                   turn_context
 │   ├── adapters/                  base.py (Protocols, AdapterError), http.py (shared Modal transport), conversation.py (LLM module client),
