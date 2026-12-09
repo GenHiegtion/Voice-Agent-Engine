@@ -54,7 +54,7 @@ All settings are environment variables with the `VA_` prefix, read from the proc
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `VA_HOST` / `VA_PORT` | `0.0.0.0` / `7860` | HTTP server address |
+| `VA_HOST` / `VA_PORT` | `0.0.0.0` / `7860` | HTTP server address. In the Docker image, the host's `PORT` (set by Railway) takes precedence over `VA_PORT` |
 | `VA_LOG_LEVEL` | `INFO` | Log level of this package (Pipecat logs through loguru separately) |
 | `VA_MAX_SESSIONS` | `4` | Concurrent sessions per process; new sessions get `503` when full |
 | `VA_CORS_ORIGINS` | `*` | Browser origins allowed to call `/start` and `/api/offer`, comma-separated. Set it to the web app's origin in production |
@@ -71,7 +71,7 @@ All settings are environment variables with the `VA_` prefix, read from the proc
 | `VA_PRON_URL` | — | Base URL of the speech service (usually the same); the client calls `POST /assess?target=...` |
 | `VA_TTS_URL` | — | Base URL of the voice-cloning TTS service; the client calls `POST /clone` (NDJSON-streamed PCM, or a whole WAV for slowed-down segments) |
 | `VA_STT_API_KEY`, `VA_PRON_API_KEY`, `VA_TTS_API_KEY` | — | The server's own API key, sent as `X-API-Key` (for example the speech service's `API_KEY`) |
-| `VA_TTS_REF_AUDIO` | — | Default voice: path to a reference clip (1–30 s, any format ffmpeg reads, at most 4.5 MB). Required when `VA_TTS_URL` is set; used for sessions that bring no voice of their own |
+| `VA_TTS_REF_AUDIO` | — | Default voice: a reference clip (1–30 s, any format ffmpeg reads, at most 4.5 MB), as a file path or an `http(s)` URL downloaded once at startup (e.g. a clip in object storage, for a hosted engine). Required when `VA_TTS_URL` is set; used for sessions that bring no voice of their own |
 | `VA_TTS_REF_TEXT` | — | The words spoken in that clip (optional; helps the model match the voice) |
 | `VA_STT_MODAL_KEY` / `VA_STT_MODAL_SECRET`, `VA_PRON_MODAL_KEY` / `VA_PRON_MODAL_SECRET`, `VA_TTS_MODAL_KEY` / `VA_TTS_MODAL_SECRET` | — | Proxy auth token of the Modal workspace that owns each endpoint (each endpoint may be in a different account), sent as `Modal-Key` / `Modal-Secret`. Set both of a pair or neither |
 | `VA_MODEL_CONNECT_TIMEOUT_S` | `5.0` | Connect timeout for Modal requests |
@@ -122,7 +122,7 @@ uv run python scripts/pipeline_smoke.py --session-id <id> --input me.wav        
 uv run python scripts/pipeline_smoke.py --say "I go to school yesterday." --no-opening --user-id <learner id>
 ```
 
-**In a browser** (`GET /client`): start the engine, open <http://localhost:7860/client>, fill in the session id (or scenario and level), press **Connect**, then hold the talk button or Space while you speak. The page plays the bot, shows your transcript, the bot's subtitles coloured by language, noted mistakes and the mic lock. It loads the Pipecat client SDK from esm.sh, at the versions the host web app uses.
+**In a browser** (`GET /client`): start the engine, open <http://localhost:7860/client> (or `https://<engine host>/client` for a hosted engine), pick the transport (Daily through `/start`, which needs `VA_DAILY_API_KEY`, or SmallWebRTC through `/api/offer`, which only works on a local engine), fill in the session id (or scenario and level), press **Connect**, then hold the talk button or Space while you speak. The page plays the bot, shows your transcript, the bot's subtitles coloured by language, noted mistakes and the mic lock. It loads the Pipecat client SDK (client, SmallWebRTC and Daily transports) from esm.sh, at the versions the host web app uses.
 
 ```bash
 uv run voiceagent-engine                       # push-to-talk (VA_INPUT_MODE=ptt in .env)
@@ -272,6 +272,8 @@ Use `subtitle` for captions rather than RTVI's built-in bot-text events: the bui
 ```text
 .
 ├── pyproject.toml                 dependencies (pipecat-ai pinned to 1.14.*), ruff and pytest config
+├── Dockerfile, .dockerignore      container image (uv, locked dependencies, non-root)
+├── railway.json                   Railway build and healthcheck
 ├── uv.lock
 ├── .env.example
 ├── scripts/check.sh               all checks + cache cleanup
@@ -374,6 +376,17 @@ Pipecat changes its API often. Keep the minor version pinned (`pipecat-ai==1.14.
 With Daily (`/start`) the bot connects out to Daily's servers like any client, so the host needs no inbound UDP and no TURN server: any host that keeps a long-running process works (Modal, Railway, Fly, a VPS). Put it in the same region as the model servers and the Daily rooms (`VA_DAILY_ROOM_GEO`).
 
 SmallWebRTC (`/api/offer`) is peer-to-peer over UDP, so it is for local development; users behind strict NATs would need a TURN server.
+
+### Railway
+
+The repo builds with its `Dockerfile` (`railway.json` sets the builder and the `/health` healthcheck). The image listens on the `PORT` Railway assigns.
+
+1. In the project that holds the LLM module: **New → GitHub Repo**, this repo, branch `main`. Every push to `main` redeploys.
+2. **Settings:** region close to the model servers (the TTS endpoint is called several times per turn); turn **Serverless** (app sleeping) off, since a Daily session keeps no HTTP traffic going; **Networking → Generate Domain**.
+3. **Variables:** everything from `.env` except `VA_HOST` and `VA_PORT`, with `VA_TTS_REF_AUDIO` as a URL (the file on your machine is not in the image), plus `VA_DAILY_API_KEY`, `VA_DAILY_ROOM_GEO` (`ap-southeast-1` for users in Vietnam), `VA_CORS_ORIGINS` (the web app's origin) and `VA_INPUT_MODE` (`vad` unless the web app sends push-to-talk). Keep `VA_MAX_SESSIONS` low while requests are not authenticated (see Roadmap).
+4. **Check:** `GET https://<domain>/health`, then `https://<domain>/client` with the Daily transport and a session id. Point the web app's bot URL at `https://<domain>/start`.
+
+A bad configuration stops the engine at startup with the reason in the deploy logs (for example a clip URL that answers `403`).
 
 ## Roadmap
 

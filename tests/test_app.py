@@ -30,6 +30,7 @@ def test_client_page_is_served_and_posts_offers_to_this_engine() -> None:
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("text/html")
     assert "endpoint: '/api/offer'" in response.text
+    assert "endpoint: '/start'" in response.text
     assert "ptt_start" in response.text and "ptt_end" in response.text
 
 
