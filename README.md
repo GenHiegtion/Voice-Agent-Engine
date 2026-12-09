@@ -69,7 +69,7 @@ All settings are environment variables with the `VA_` prefix, read from the proc
 | `VA_TTS_URL` | — | Base URL of the voice-cloning TTS service; the client calls `POST /clone` (NDJSON-streamed PCM, or a whole WAV for slowed-down segments) |
 | `VA_STT_API_KEY`, `VA_PRON_API_KEY`, `VA_TTS_API_KEY` | — | The server's own API key, sent as `X-API-Key` (for example the speech service's `API_KEY`) |
 | `VA_TTS_REF_AUDIO` | — | Default voice: a reference clip (1–30 s, any format ffmpeg reads, at most 4.5 MB), as a file path or an `http(s)` URL downloaded once at startup (e.g. a clip in object storage, for a hosted engine). Required when `VA_TTS_URL` is set; used for sessions that bring no voice of their own |
-| `VA_TTS_REF_TEXT` | — | The words spoken in that clip (optional; helps the model match the voice) |
+| `VA_TTS_REF_TEXT` | — | Leave unset for Voice Cloning. The exact words spoken in the clip, sent as `prompt_text`, switch the TTS service to Ultimate Cloning (continuation from the clip) |
 | `VA_STT_MODAL_KEY` / `VA_STT_MODAL_SECRET`, `VA_PRON_MODAL_KEY` / `VA_PRON_MODAL_SECRET`, `VA_TTS_MODAL_KEY` / `VA_TTS_MODAL_SECRET` | — | Proxy auth token of the Modal workspace that owns each endpoint (each endpoint may be in a different account), sent as `Modal-Key` / `Modal-Secret`. Set both of a pair or neither |
 | `VA_MODEL_CONNECT_TIMEOUT_S` | `5.0` | Connect timeout for Modal requests |
 | `VA_MODEL_REQUEST_TIMEOUT_S` | `15.0` | Default total timeout for Modal requests (stricter per-call limits such as `VA_PRON_TIMEOUT_S` still apply) |
