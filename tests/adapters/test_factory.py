@@ -17,10 +17,10 @@ TTS_URL = "https://b--tts.modal.run"
 
 
 @pytest.fixture
-def ref_clip(tmp_path: Path) -> Path:
+def ref_clip(tmp_path: Path) -> str:
     path = tmp_path / "voice.mp3"
     path.write_bytes(b"ID3 fake clip")
-    return path
+    return str(path)
 
 
 def test_build_clients_without_urls_uses_fakes() -> None:
@@ -31,7 +31,7 @@ def test_build_clients_without_urls_uses_fakes() -> None:
     assert isinstance(clients.tts, FakeTtsClient)
 
 
-def test_build_clients_with_urls_uses_real_clients(ref_clip: Path) -> None:
+def test_build_clients_with_urls_uses_real_clients(ref_clip: str) -> None:
     config = Settings(
         _env_file=None,
         stt_url="https://a--stt.modal.run",
@@ -45,7 +45,7 @@ def test_build_clients_with_urls_uses_real_clients(ref_clip: Path) -> None:
     assert isinstance(clients.tts, VoiceCloneTtsClient)
 
 
-def test_build_clients_prefers_the_session_voice(ref_clip: Path) -> None:
+def test_build_clients_prefers_the_session_voice(ref_clip: str) -> None:
     config = Settings(_env_file=None, tts_url=TTS_URL, tts_ref_audio=ref_clip)
     session_voice = VoiceProfile("Y3VzdG9t", "Hello there")
     clients = build_clients(config, ModelHttp.from_settings(config), voice=session_voice)
@@ -54,7 +54,7 @@ def test_build_clients_prefers_the_session_voice(ref_clip: Path) -> None:
     assert (body["ref_audio_base64"], body["prompt_text"]) == ("Y3VzdG9t", "Hello there")
 
 
-def test_check_config_tts_rate_must_match_server(ref_clip: Path) -> None:
+def test_check_config_tts_rate_must_match_server(ref_clip: str) -> None:
     config = Settings(
         _env_file=None, tts_url=TTS_URL, tts_ref_audio=ref_clip, tts_sample_rate=24000
     )
@@ -68,8 +68,8 @@ def test_check_config_tts_needs_a_default_voice() -> None:
 
 
 def test_check_config_tts_default_voice_must_be_readable(tmp_path: Path) -> None:
-    config = Settings(_env_file=None, tts_url=TTS_URL, tts_ref_audio=tmp_path / "missing.mp3")
-    with pytest.raises(ConfigError, match="cannot read"):
+    config = Settings(_env_file=None, tts_url=TTS_URL, tts_ref_audio=str(tmp_path / "missing.mp3"))
+    with pytest.raises(ConfigError, match="reference clip .*missing.mp3"):
         check_config(config)
 
 

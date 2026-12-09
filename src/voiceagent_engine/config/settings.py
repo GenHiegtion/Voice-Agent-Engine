@@ -2,7 +2,6 @@
 
 from dataclasses import dataclass
 from functools import lru_cache
-from pathlib import Path
 
 from pydantic import SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -110,8 +109,9 @@ class Settings(BaseSettings):
     # Must equal what the TTS server produces: the voice-cloning service streams 48000.
     tts_sample_rate: int = 48000
     # Default voice, used when a session brings none: a reference clip (1–30 s,
-    # any format ffmpeg reads) and, optionally, the words spoken in it.
-    tts_ref_audio: Path | None = None
+    # any format ffmpeg reads), as a file path or an http(s) URL downloaded at startup,
+    # and, optionally, the words spoken in it.
+    tts_ref_audio: str | None = None
     tts_ref_text: str | None = None
     slow_speech_rate: float = 0.75
 

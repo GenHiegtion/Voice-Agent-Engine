@@ -4,13 +4,15 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>VoiceAgent Engine · test client</title>
-<!-- Development page: talks to this engine over SmallWebRTC (POST /api/offer). The Pipecat
-     client SDK is loaded from esm.sh at the versions the host web app uses. -->
+<!-- Development page: talks to this engine through a Daily room (POST /start, for a hosted
+     engine) or over SmallWebRTC (POST /api/offer, for a local one). The Pipecat client SDK is
+     loaded from esm.sh at the versions the host web app uses. -->
 <script type="importmap">
 {
   "imports": {
     "@pipecat-ai/client-js": "https://esm.sh/@pipecat-ai/client-js@1.16.0",
-    "@pipecat-ai/small-webrtc-transport": "https://esm.sh/@pipecat-ai/small-webrtc-transport@1.11.2?external=@pipecat-ai/client-js"
+    "@pipecat-ai/small-webrtc-transport": "https://esm.sh/@pipecat-ai/small-webrtc-transport@1.11.2?external=@pipecat-ai/client-js",
+    "@pipecat-ai/daily-transport": "https://esm.sh/@pipecat-ai/daily-transport@1.7.2?external=@pipecat-ai/client-js"
   }
 }
 </script>
@@ -30,7 +32,7 @@
   h1 { font-size: 18px; margin: 0; }
   header { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
   .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
-  form { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+  form { display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px; }
   label { display: grid; gap: 4px; font-size: 13px; color: var(--muted); }
   input, select { font: inherit; color: inherit; background: transparent; border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; }
   .row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
@@ -52,7 +54,7 @@
   .fix { font-size: 13px; border-left: 3px solid var(--warn); padding-left: 8px; }
   .err { color: var(--bad); }
   .legend { font-size: 12px; color: var(--muted); }
-  @media (max-width: 640px) { form { grid-template-columns: 1fr 1fr; } }
+  @media (max-width: 720px) { form { grid-template-columns: 1fr 1fr; } }
 </style>
 </head>
 <body>
@@ -64,6 +66,12 @@
 
   <section class="panel">
     <form id="opts" autocomplete="off">
+      <label>Transport
+        <select id="transport">
+          <option value="daily">Daily (/start)</option>
+          <option value="webrtc">SmallWebRTC (/api/offer)</option>
+        </select>
+      </label>
       <label>Session id <input name="session_id" placeholder="opened by the host"></label>
       <label>Scenario <input name="scenario" placeholder="empty = free chat"></label>
       <label>Persona <input name="persona_id" placeholder="default persona"></label>
@@ -74,7 +82,8 @@
         </select>
       </label>
     </form>
-    <p class="note">With a session id the engine joins that LLM-module session; without one it opens a session for the demo user.</p>
+    <p class="note">With a session id the engine joins that LLM-module session; without one it opens a session for the demo user.
+      Use Daily for a hosted engine (it needs <code>VA_DAILY_API_KEY</code>); SmallWebRTC works on a local engine only.</p>
     <div class="row">
       <button id="connect" class="primary">Connect</button>
       <button id="disconnect" disabled>Disconnect</button>
@@ -99,6 +108,7 @@
 <script type="module">
 import { PipecatClient, RTVIEvent } from '@pipecat-ai/client-js'
 import { SmallWebRTCTransport } from '@pipecat-ai/small-webrtc-transport'
+import { DailyTransport } from '@pipecat-ai/daily-transport'
 
 const $ = (id) => document.getElementById(id)
 const log = $('log')
@@ -109,6 +119,10 @@ let client = null
 let interim = null // the line showing the learner's words while they are still being recognised
 let botLine = null // the bot line that subtitles of the current turn are appended to
 let held = false
+
+// SmallWebRTC needs a direct UDP path to the engine, so it is the default only on this machine.
+const local = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)
+$('transport').value = local ? 'webrtc' : 'daily'
 
 function setState(state, detail = '') {
   $('state').textContent = detail ? `${state}: ${detail}` : state
@@ -177,11 +191,12 @@ async function connect() {
   const form = new FormData($('opts'))
   const requestData = {}
   for (const [key, value] of form) if (String(value).trim()) requestData[key] = String(value).trim()
+  const viaDaily = $('transport').value === 'daily'
   log.replaceChildren()
   interim = botLine = null
   setState('connecting')
   client = new PipecatClient({
-    transport: new SmallWebRTCTransport(),
+    transport: viaDaily ? new DailyTransport() : new SmallWebRTCTransport(),
     enableMic: true,
     enableCam: false,
     callbacks: {
@@ -203,7 +218,14 @@ async function connect() {
     audio.srcObject = new MediaStream([track])
   })
   try {
-    await client.connect({ webrtcRequestParams: { endpoint: '/api/offer', requestData } })
+    if (viaDaily) {
+      await client.startBotAndConnect({
+        endpoint: '/start',
+        requestData: { transport: 'daily', createDailyRoom: true, body: requestData },
+      })
+    } else {
+      await client.connect({ webrtcRequestParams: { endpoint: '/api/offer', requestData } })
+    }
   } catch (e) {
     setState('error', String(e?.message ?? e))
   }
