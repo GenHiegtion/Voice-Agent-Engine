@@ -150,3 +150,12 @@ async def test_speculative_context_does_not_start_a_turn() -> None:
     frame.speculation = True
     await run_test(processor(fake), frames_to_send=[frame, SleepFrame(0.05)])
     assert fake.turns == []
+
+
+async def test_joining_without_greet_opens_the_session_but_says_nothing() -> None:
+    fake = FakeLlmModule([ReplySegment(1, Lang.EN, "Hello!")])
+    request = SessionRequest(session_id="s-1", greet=False)
+    turns = ConversationTurnProcessor(client=fake, request=request)
+    await turns._open_and_greet()  # what start() runs as a task
+    assert turns.session_id == "s-1"
+    assert fake.turns == []

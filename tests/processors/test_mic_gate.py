@@ -1,3 +1,5 @@
+import asyncio
+
 from pipecat.frames.frames import (
     BotStartedSpeakingFrame,
     BotStoppedSpeakingFrame,
@@ -96,3 +98,17 @@ async def test_vad_mode_ignores_ptt_messages() -> None:
     turn = TurnContext(input_mode=InputMode.VAD)
     down, _ = await run_test(gate(turn), frames_to_send=[*greeting(), ptt("ptt_start")])
     assert not of_type(down, VADUserStartedSpeakingFrame)
+
+
+async def test_skip_greeting_opens_the_mic_without_bot_speech() -> None:
+    mic = gate()
+
+    async def join_without_greeting() -> None:
+        await asyncio.sleep(0.02)  # after the pipeline has started, as on client connect
+        await mic.skip_greeting()
+
+    task = asyncio.create_task(join_without_greeting())
+    down, _ = await run_test(mic, frames_to_send=[audio(), SleepFrame(sleep=0.05), audio(), SETTLE])
+    await task
+    assert len(of_type(down, InputAudioRawFrame)) == 1  # the audio before the mic opened is dropped
+    assert mic_states(down) == [False]

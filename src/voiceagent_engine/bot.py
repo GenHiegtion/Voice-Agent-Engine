@@ -24,6 +24,7 @@ from pipecat.workers.runner import WorkerRunner
 from voiceagent_engine.adapters.conversation import ConversationClient, SessionRequest
 from voiceagent_engine.adapters.factory import build_clients
 from voiceagent_engine.adapters.http import ModelHttp
+from voiceagent_engine.adapters.voice import persona_voice
 from voiceagent_engine.adapters.warmup import keep_warm
 from voiceagent_engine.config.settings import Settings
 from voiceagent_engine.core.models import Lang
@@ -169,7 +170,14 @@ async def run_conversation_bot(
     """Conversation session: STT, then the LLM module writes each reply, then TTS."""
     endpoint = settings.require_llm_endpoint()
     turn = TurnContext(input_mode=settings.input_mode)  # stays OPEN: one auto-detect STT call
-    clients = build_clients(settings, http)
+    voice = await persona_voice(http, settings.voice_endpoint(), request.persona_id)
+    logger.info(
+        "Conversation session: %s, %s, %s",
+        "joining a host session" if request.session_id else "opening a session",
+        "greeting" if request.greet else "no greeting",
+        "the persona's voice" if voice else "the default voice",
+    )
+    clients = build_clients(settings, http, voice=voice)
     mic_gate = MicGate(
         turn=turn,
         ptt_tail_s=settings.ptt_tail_s,
@@ -218,6 +226,8 @@ async def run_conversation_bot(
         logger.info("Client connected, starting a conversation")
         joined.set()
         await conversation.start()
+        if not request.greet:
+            await mic_gate.skip_greeting()
 
     @transport.event_handler("on_client_disconnected")
     async def on_client_disconnected(transport: object, client: object) -> None:

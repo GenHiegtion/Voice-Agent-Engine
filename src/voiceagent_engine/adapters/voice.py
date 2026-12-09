@@ -8,7 +8,9 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from voiceagent_engine.config.settings import ConfigError, Settings
+from voiceagent_engine.adapters.base import AdapterError
+from voiceagent_engine.adapters.http import ModelHttp
+from voiceagent_engine.config.settings import ConfigError, ModelEndpoint, Settings
 from voiceagent_engine.core.models import VoiceProfile
 
 logger = logging.getLogger(__name__)
@@ -94,3 +96,32 @@ def default_voice(settings: Settings) -> VoiceProfile:
             "needs a default voice for sessions that bring none"
         )
     return load_voice(settings.tts_ref_audio, settings.tts_ref_text)
+
+
+async def persona_voice(
+    http: ModelHttp, endpoint: ModelEndpoint | None, persona_id: str | None
+) -> VoiceProfile | None:
+    """The persona's own voice from the host backend; None means the default voice.
+
+    The host answers 200 with the clip, or 204 when the persona has none. The clip goes
+    from the host to this engine only, never through the user's browser.
+    """
+    if persona_id is None or endpoint is None:
+        return None
+    try:
+        response = await http.get(endpoint, path=f"/{persona_id}/clip")
+    except AdapterError as e:
+        logger.warning(
+            "Voice of persona %s unavailable, using the default voice: %s", persona_id, e
+        )
+        return None
+    if response.status_code == httpx.codes.NO_CONTENT or not response.content:
+        logger.info("Persona %s has no voice of their own; using the default voice", persona_id)
+        return None
+    try:
+        return encode_voice(response.content)
+    except ConfigError as e:
+        logger.warning(
+            "Voice of persona %s is unusable, using the default voice: %s", persona_id, e
+        )
+        return None

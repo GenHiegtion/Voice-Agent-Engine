@@ -70,6 +70,7 @@ All settings are environment variables with the `VA_` prefix, read from the proc
 | `VA_STT_API_KEY`, `VA_PRON_API_KEY`, `VA_TTS_API_KEY` | — | The server's own API key, sent as `X-API-Key` (for example the speech service's `API_KEY`) |
 | `VA_TTS_REF_AUDIO` | — | Default voice: a reference clip (1–30 s, any format ffmpeg reads, at most 4.5 MB), as a file path or an `http(s)` URL downloaded once at startup (e.g. a clip in object storage, for a hosted engine). Required when `VA_TTS_URL` is set; used for sessions that bring no voice of their own |
 | `VA_TTS_REF_TEXT` | — | Leave unset for Voice Cloning. The exact words spoken in the clip, sent as `prompt_text`, switch the TTS service to Ultimate Cloning (continuation from the clip) |
+| `VA_VOICE_API_URL` / `VA_VOICE_API_KEY` | — | The host backend's persona-voice API and the key it shares with this engine (sent as `X-API-Key`). At the start of a session the engine asks `GET <url>/<persona_id>/clip`: `200` is the persona's clip, `204` means the persona has none. Unset, or any failure, means the default voice. The clip goes from the host to the engine only, never through the browser |
 | `VA_STT_MODAL_KEY` / `VA_STT_MODAL_SECRET`, `VA_PRON_MODAL_KEY` / `VA_PRON_MODAL_SECRET`, `VA_TTS_MODAL_KEY` / `VA_TTS_MODAL_SECRET` | — | Proxy auth token of the Modal workspace that owns each endpoint (each endpoint may be in a different account), sent as `Modal-Key` / `Modal-Secret`. Set both of a pair or neither |
 | `VA_MODEL_CONNECT_TIMEOUT_S` | `5.0` | Connect timeout for Modal requests |
 | `VA_MODEL_REQUEST_TIMEOUT_S` | `15.0` | Default total timeout for Modal requests (stricter per-call limits such as `VA_PRON_TIMEOUT_S` still apply) |
@@ -92,7 +93,7 @@ All settings are environment variables with the `VA_` prefix, read from the proc
 
 | Service | Provided by | How this module reaches it |
 | --- | --- | --- |
-| Web app + main API | Host application | Production: `VITE_BOT_URL=https://<bot host>/start` (Daily). Local: `VITE_BOT_URL=http://localhost:7860/api/offer` (SmallWebRTC). It sends no push-to-talk messages, so run with `VA_INPUT_MODE=vad`. Its `requestData` starts a conversation: `scenario` (a scenario id; none means free chat) and `level` (CEFR) are passed to the LLM module; `ui_lang` and `pace` are not read yet |
+| Web app + main API | Host application | Production: `VITE_BOT_URL=https://<bot host>/start` (Daily). Local: `VITE_BOT_URL=http://localhost:7860/api/offer` (SmallWebRTC). Its request data names the chat the host opened (`session_id`) and the persona (`persona_id`, which also picks the voice); its talk button sends `ptt_start` / `ptt_end` (`VA_INPUT_MODE=ptt`). `ui_lang` and `pace` are not read yet |
 | STT + pronunciation | Speech service | `VA_STT_URL` / `VA_PRON_URL` (+ `VA_*_API_KEY` if its `API_KEY` is set) |
 | TTS | Voice-cloning service | `VA_TTS_URL`, `VA_TTS_REF_AUDIO`, `VA_TTS_SAMPLE_RATE=48000`. One request per container: a second simultaneous session starts another container |
 | LLM | LLM module (Railway) | `VA_LLM_BASE_URL`, `VA_LLM_API_KEY` |
@@ -149,7 +150,7 @@ transport.output ◄──────────── BilingualTTSService ◄
 
 The LLM module keeps the persona, prompts, safety check and conversation history; the engine only sends the learner's words and speaks what comes back.
 
-1. When the client connects, `ConversationTurnProcessor` opens a session (`POST /sessions`: `persona_id` (the request's, else the first of `GET /personas`), mode `scenario` with `scenario_id`, or `free_chat`, and the learner's CEFR level), or joins the one the request names in `session_id`, then runs the opening turn (no text): the bot speaks first.
+1. When the client connects, `ConversationTurnProcessor` opens a session (`POST /sessions`: `persona_id` (the request's, else the first of `GET /personas`), mode `scenario` with `scenario_id`, or `free_chat`, and the learner's CEFR level), or joins the one the request names in `session_id`. In a session it opened, it then runs the opening turn (no text): the bot speaks first. A joined session starts without a greeting (the host already showed the opening) and the mic opens at once; `greet: true` in the request asks for one anyway.
 2. Each learner turn (the user aggregator's `LLMContextFrame`) becomes `POST /sessions/{id}/turns` with the transcript. The answer streams as Server-Sent Events: each `segment` (already split into `vi` / `en`, maybe `slow`) is spoken right away and sent as a `subtitle`; `board` and `mistake` go to the client; `terminal: end_lesson` ends the session once the goodbye is spoken.
 3. Barge-in cancels the turn: the engine reports the last segment it sent to TTS (`.../delivered`), then closes the stream, so the module's history keeps only what the learner heard (that last segment may have been cut off mid-way).
 4. A failed turn (the module is down, or every model provider is) says a short apology; the learner can speak again.
@@ -176,7 +177,7 @@ The LLM module keeps the persona, prompts, safety check and conversation history
 
 Use `@pipecat-ai/client-js` (or the React SDK): `DailyTransport` with `startBotAndConnect({endpoint: '<host>/start', requestData: {transport: 'daily', createDailyRoom: true, body}})`, or `SmallWebRTCTransport` with `/api/offer` for local development.
 
-Request data (`body` for `/start`, `request_data` for `/api/offer`) read by conversation sessions: `session_id` (a session the host backend opened in the LLM module; recommended), or, to let the engine open one, `scenario` (scenario id; omitted = free chat), `level` (`A1`–`C2`) and `persona_id` (default: the first published one). `mode` picks the session kind (see [Session kinds](#session-kinds)).
+Request data (`body` for `/start`, `request_data` for `/api/offer`) read by conversation sessions: `session_id` (a session the host backend opened in the LLM module; recommended), or, to let the engine open one, `scenario` (scenario id; omitted = free chat), `level` (`A1`–`C2`) and `persona_id` (default: the first published one). `greet` (boolean; default true for a session the engine opens, false for a joined one). `persona_id` also picks the voice: the persona's own clip through `VA_VOICE_API_URL`, else the default voice. `mode` picks the session kind (see [Session kinds](#session-kinds)).
 
 | Endpoint | Purpose |
 | --- | --- |
@@ -324,7 +325,7 @@ The repo builds with its `Dockerfile` (`railway.json` sets the builder and the `
 
 1. In the project that holds the LLM module: **New → GitHub Repo**, this repo, branch `main`. Every push to `main` redeploys.
 2. **Settings:** region close to the model servers (the TTS endpoint is called several times per turn); turn **Serverless** (app sleeping) off, since a Daily session keeps no HTTP traffic going; **Networking → Generate Domain**.
-3. **Variables:** everything from `.env` except `VA_HOST` and `VA_PORT`, with `VA_TTS_REF_AUDIO` as a URL (the file on your machine is not in the image), plus `VA_DAILY_API_KEY`, `VA_DAILY_ROOM_GEO` (`ap-southeast-1` for users in Vietnam), `VA_CORS_ORIGINS` (the web app's origin) and `VA_INPUT_MODE` (`vad` unless the web app sends push-to-talk). Keep `VA_MAX_SESSIONS` low while requests are not authenticated (see Roadmap).
+3. **Variables:** everything from `.env` except `VA_HOST` and `VA_PORT`, with `VA_TTS_REF_AUDIO` as a URL (the file on your machine is not in the image), plus `VA_DAILY_API_KEY`, `VA_DAILY_ROOM_GEO` (`ap-southeast-1` for users in Vietnam), `VA_CORS_ORIGINS` (the web app's origin), `VA_INPUT_MODE=ptt` (the web app's talk button sends push-to-talk), and `VA_VOICE_API_URL` / `VA_VOICE_API_KEY` for the personas' own voices (the host route that serves `<persona_id>/clip`, and the key the host holds for this engine). Keep `VA_MAX_SESSIONS` low while requests are not authenticated (see Roadmap).
 4. **Check:** `GET https://<domain>/health`, then `https://<domain>/client` with the Daily transport and a session id. Point the web app's bot URL at `https://<domain>/start`.
 
 A bad configuration stops the engine at startup with the reason in the deploy logs (for example a clip URL that answers `403`).

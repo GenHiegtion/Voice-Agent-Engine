@@ -108,7 +108,7 @@ class ConversationTurnProcessor(FrameProcessor):
         return self._session_id
 
     async def start(self) -> None:
-        """Open (or join) the session and let the bot speak first."""
+        """Open (or join) the session; the bot speaks first if the request asks it to."""
         self._task = self.create_task(self._open_and_greet())
 
     async def close(self) -> None:
@@ -151,7 +151,8 @@ class ConversationTurnProcessor(FrameProcessor):
             await self.push_frame(EndWorkerFrame())
             return
         logger.info("LLM session %s ready", self._session_id)
-        await self._run_turn(None)
+        if self._request.greet:
+            await self._run_turn(None)
 
     async def _run_turn(self, text: str | None) -> None:
         assert self._session_id is not None

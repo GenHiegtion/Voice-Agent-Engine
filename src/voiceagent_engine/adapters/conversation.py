@@ -168,10 +168,11 @@ def _decode_message(raw: str) -> tuple[str, str] | None:
 
 @dataclass(frozen=True)
 class SessionRequest:
-    """Which LLM-module session a voice session talks in.
+    """Which LLM-module session a voice session talks in, and how it starts.
 
     ``session_id`` joins a session the host backend opened for the signed-in learner
-    (production). Without it the engine opens one itself for ``user_id``.
+    (production). Without it the engine opens one itself for ``user_id``. ``greet`` lets
+    the bot speak first. ``persona_id`` also picks the persona's voice.
     """
 
     session_id: str | None = None
@@ -179,23 +180,28 @@ class SessionRequest:
     persona_id: str | None = None
     scenario_id: str | None = None
     cefr: str | None = None
+    greet: bool = True
 
 
 def session_request(data: dict[str, Any]) -> SessionRequest:
-    """Read the client's request data (``session_id``, ``persona_id``, ``scenario``, ``level``).
+    """Read the client's request data (``session_id``, ``persona_id``, ``scenario``,
+    ``level``, ``greet``).
 
     The user never comes from the client: the request is not authenticated yet, and the
-    engine's key may act for any learner.
+    engine's key may act for any user. ``greet`` defaults to true for a session the
+    engine opens and to false for a joined one, whose opening the host already showed.
     """
     session_id = _text(data.get("session_id"))
     persona_id = _text(data.get("persona_id"))
     level = (_text(data.get("level")) or "").upper()
+    greet = data.get("greet")
     return SessionRequest(
         session_id=session_id,
         user_id=DEMO_USER_ID,
         persona_id=persona_id if persona_id and ID_PATTERN.match(persona_id) else None,
         scenario_id=_text(data.get("scenario")),
         cefr=level if level in CEFR_LEVELS else None,
+        greet=greet if isinstance(greet, bool) else session_id is None,
     )
 
 
