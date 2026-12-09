@@ -1,4 +1,4 @@
-"""FastAPI entrypoint: start voice sessions (Daily or SmallWebRTC) and a health check."""
+"""FastAPI app: start voice sessions (Daily or SmallWebRTC) and a health check."""
 
 import logging
 import uuid
@@ -20,7 +20,7 @@ from pipecat.transports.smallwebrtc.request_handler import (
     SmallWebRTCRequest,
     SmallWebRTCRequestHandler,
 )
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel
 
 from voiceagent_engine.adapters.base import AdapterError
 from voiceagent_engine.adapters.conversation import SessionRequest, session_request
@@ -242,30 +242,13 @@ def create_app(
     return app
 
 
-def describe_validation_error(error: ValidationError) -> str:
-    """Field names and reasons only, never the submitted values."""
-    problems = []
-    for item in error.errors(include_input=False, include_url=False, include_context=False):
-        field = ".".join(str(part) for part in item["loc"])
-        name = f"VA_{field.upper()}" if field else "settings"
-        problems.append(f"{name}: {item['msg']}")
-    return "; ".join(problems)
-
-
-def main() -> None:
-    """Run the HTTP server (``uv run voiceagent-engine``)."""
-    try:
-        settings = get_settings()
-    except ValidationError as e:
-        # Pydantic's default message echoes every input value, secrets included.
-        raise SystemExit(f"Configuration error: {describe_validation_error(e)}") from None
-    logging.basicConfig(
-        level=settings.log_level, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
-    )
+def serve(settings: Settings) -> None:
+    """Check the configuration, then run the HTTP server (logging is already set up)."""
     try:
         # Fail at startup, not inside every session, when the configuration is incomplete.
         settings.require_llm_endpoint()
         check_config(settings)
     except ConfigError as e:
         raise SystemExit(f"Configuration error: {e}") from e
-    uvicorn.run(create_app(settings), host=settings.host, port=settings.port)
+    # log_config=None: uvicorn's loggers propagate to the handlers set by configure_logging.
+    uvicorn.run(create_app(settings), host=settings.host, port=settings.port, log_config=None)
