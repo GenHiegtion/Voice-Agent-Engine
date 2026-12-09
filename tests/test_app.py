@@ -8,13 +8,13 @@ from voiceagent_engine.app import create_app, describe_validation_error
 from voiceagent_engine.config.settings import Settings
 
 
-async def never_called(connection: object, settings: Settings, http: object) -> None:
+async def never_called(*args: object) -> None:
     raise AssertionError("session must not start")
 
 
 def client(max_sessions: int) -> TestClient:
     settings = Settings(_env_file=None, max_sessions=max_sessions)
-    return TestClient(create_app(settings, session_runner=never_called))
+    return TestClient(create_app(settings, conversation_runner=never_called))
 
 
 def test_health_reports_capacity() -> None:
@@ -65,16 +65,16 @@ async def failing_room() -> DailyRoom:
 
 def daily_client(room_factory, runner, max_sessions: int = 2) -> TestClient:
     settings = Settings(_env_file=None, max_sessions=max_sessions, warmup_on_offer=False)
-    return TestClient(create_app(settings, session_runner=runner, room_factory=room_factory))
+    return TestClient(create_app(settings, conversation_runner=runner, room_factory=room_factory))
 
 
 def test_start_creates_room_and_starts_bot_in_it() -> None:
     started: list[object] = []
 
-    async def runner(transport: object, settings: Settings, http: object) -> None:
+    async def runner(transport: object, settings: Settings, http: object, request: object) -> None:
         started.append(transport)
 
-    body = {"transport": "daily", "createDailyRoom": True, "body": {"mode": "lesson"}}
+    body = {"transport": "daily", "createDailyRoom": True, "body": {"level": "A2"}}
     with daily_client(make_room, runner) as c:
         response = c.post("/start", json=body)
         health = c.get("/health").json()
@@ -117,7 +117,7 @@ def test_start_daily_api_failure_returns_502() -> None:
 
 def test_cors_allows_the_web_origin() -> None:
     settings = Settings(_env_file=None, cors_origins="https://app.example.com")
-    with TestClient(create_app(settings, session_runner=never_called)) as c:
+    with TestClient(create_app(settings, conversation_runner=never_called)) as c:
         response = c.options(
             "/start",
             headers={
@@ -138,7 +138,7 @@ def test_start_mode_stt_runs_listen_only_session_with_language() -> None:
 
     settings = Settings(_env_file=None, warmup_on_offer=False)
     app = create_app(
-        settings, session_runner=never_called, room_factory=make_room, listen_runner=listen
+        settings, conversation_runner=never_called, room_factory=make_room, listen_runner=listen
     )
     with TestClient(app) as c:
         for language in ("en", "auto"):
@@ -148,33 +148,21 @@ def test_start_mode_stt_runs_listen_only_session_with_language() -> None:
     assert heard == [Lang.EN, None]
 
 
-def test_start_goes_to_llm_module_unless_lesson_or_stt_is_asked() -> None:
+def test_start_goes_to_llm_module_unless_stt_is_asked() -> None:
     from voiceagent_engine.adapters.conversation import DEMO_USER_ID, SessionRequest
 
     conversations: list[object] = []
-    lessons: list[object] = []
 
     async def run_conversation(
         transport: object, settings: Settings, http: object, request
     ) -> None:
         conversations.append(request)
 
-    async def run_lesson(transport: object, settings: Settings, http: object) -> None:
-        lessons.append(transport)
-
     settings = Settings(_env_file=None, warmup_on_offer=False)
-    app = create_app(
-        settings,
-        session_runner=run_lesson,
-        room_factory=make_room,
-        conversation_runner=run_conversation,
-    )
+    app = create_app(settings, room_factory=make_room, conversation_runner=run_conversation)
     with TestClient(app) as c:
         body = {"level": "A2", "scenario": "cafe-order", "ui_lang": "vi", "user_id": "other"}
         assert c.post("/start", json={"transport": "daily", "body": body}).status_code == 200
-        lesson = {"mode": "lesson"}
-        assert c.post("/start", json={"transport": "daily", "body": lesson}).status_code == 200
     assert conversations == [
         SessionRequest(user_id=DEMO_USER_ID, scenario_id="cafe-order", cefr="A2")
     ]
-    assert len(lessons) == 1

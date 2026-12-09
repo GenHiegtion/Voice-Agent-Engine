@@ -30,7 +30,6 @@ from voiceagent_engine.adapters.http import ModelHttp
 from voiceagent_engine.adapters.warmup import Warmer
 from voiceagent_engine.bot import (
     daily_transport,
-    run_bot,
     run_conversation_bot,
     run_listen_bot,
     smallwebrtc_transport,
@@ -38,18 +37,13 @@ from voiceagent_engine.bot import (
 from voiceagent_engine.config.settings import ConfigError, Settings, get_settings
 from voiceagent_engine.core.models import Lang
 from voiceagent_engine.services.listen_stt import parse_language
-from voiceagent_engine.services.llm import create_llm
 
 logger = logging.getLogger(__name__)
 
-SessionRunner = Callable[[BaseTransport, Settings, ModelHttp], Awaitable[None]]
 # Listen-only session (dictation, request mode "stt"): also gets the STT language.
 ListenRunner = Callable[[BaseTransport, Settings, ModelHttp, Lang | None], Awaitable[None]]
 # Conversation through the LLM module: also gets which session to talk in.
 ConversationRunner = Callable[[BaseTransport, Settings, ModelHttp, SessionRequest], Awaitable[None]]
-
-# Request mode that asks for the PPP lesson flow instead of a conversation.
-LESSON_MODE = "lesson"
 
 # Development page that talks to this engine over SmallWebRTC (GET /client).
 CLIENT_PAGE = Path(__file__).parent / "static" / "client.html"
@@ -127,7 +121,6 @@ def _error(status: int, code: str, message: str) -> JSONResponse:
 
 def create_app(
     settings: Settings | None = None,
-    session_runner: SessionRunner = run_bot,
     http_transport: httpx.AsyncBaseTransport | None = None,
     room_factory: RoomFactory | None = None,
     listen_runner: ListenRunner = run_listen_bot,
@@ -140,17 +133,13 @@ def create_app(
     def make_session(transport: BaseTransport, data: dict[str, Any] | None) -> Awaitable[None]:
         """Pick the session kind from the client's request data.
 
-        Mode "stt": listen only. Mode "lesson": the PPP lesson flow (it needs an
-        OpenAI-compatible LLM with tool calling). Anything else: a conversation whose
-        turns the LLM module writes.
+        Mode "stt": listen only. Anything else: a conversation whose turns the LLM
+        module writes.
         """
         data = data or {}
-        mode = data.get("mode")
-        if mode == "stt":
+        if data.get("mode") == "stt":
             return listen_runner(transport, settings, http, parse_language(data.get("language")))
-        if mode != LESSON_MODE:
-            return conversation_runner(transport, settings, http, session_request(data))
-        return session_runner(transport, settings, http)
+        return conversation_runner(transport, settings, http, session_request(data))
 
     webrtc = SmallWebRTCRequestHandler()
     limiter = SessionLimiter(settings.max_sessions)
@@ -200,7 +189,6 @@ def create_app(
         body: StartRequest, background: BackgroundTasks
     ) -> dict[str, str] | JSONResponse:
         # TODO(auth): verify the session token signed by the main backend (body.body).
-        # TODO(backend): load the lesson from body.body (level, scenario, ui_lang, pace).
         transport = body.transport or ("daily" if body.createDailyRoom else None)
         if transport != "daily":
             return _error(400, "unsupported_transport", "only the daily transport is served here")
@@ -276,7 +264,7 @@ def main() -> None:
     )
     try:
         # Fail at startup, not inside every session, when the configuration is incomplete.
-        create_llm(settings)
+        settings.require_llm_endpoint()
         check_config(settings)
     except ConfigError as e:
         raise SystemExit(f"Configuration error: {e}") from e

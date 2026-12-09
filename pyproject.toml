@@ -10,7 +10,7 @@ requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.165.0",
     "httpx>=0.28.1",
-    "pipecat-ai[daily,openai,silero,webrtc]==1.14.*",
+    "pipecat-ai[daily,silero,webrtc]==1.14.*",
     "pydantic-settings>=2.16.3",
     "uvicorn[standard]>=0.54.0",
 ]

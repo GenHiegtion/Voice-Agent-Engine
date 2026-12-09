@@ -57,9 +57,8 @@ class TurnSTTService(SegmentedSTTService):
         self._filler_text = filler_text
 
     async def run_stt(self, audio: bytes) -> AsyncGenerator[Frame, None]:
-        """Recognise the utterance and yield one annotated-ready TranscriptionFrame."""
+        """Recognise the utterance and yield one TranscriptionFrame (``result`` attached)."""
         result = await self.recognize(audio)
-        self._turn.last_audio = audio
         yield TranscriptionFrame(
             result.stt.text,
             self._user_id,
